@@ -22,7 +22,7 @@ def build_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
-def write_workload(tmp_path: Path, startup_timeout_s: object) -> Path:
+def write_workload(tmp_path: Path, startup_timeout_s: object, **extra) -> Path:
     (tmp_path / "lib").mkdir()
     (tmp_path / "workloads").mkdir()
     (tmp_path / "lib" / "gpu_profiles.yaml").write_text(yaml.safe_dump({"H200": {}}))
@@ -30,6 +30,7 @@ def write_workload(tmp_path: Path, startup_timeout_s: object) -> Path:
     workload.write_text(
         yaml.safe_dump(
             {
+                **extra,
                 "name": "test",
                 "gpu": "H200",
                 "vllm": {
@@ -57,6 +58,17 @@ def test_emits_server_startup_timeout(tmp_path, capsys):
     parse_workload.main(str(write_workload(tmp_path, 7200)))
 
     assert "WORKLOAD_SERVER_STARTUP_TIMEOUT=7200" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("jobs", "port"), [(["verify_parameters"], "''"), (["verify_parameters", "deepswe"], "443")]
+)
+def test_deepswe_fixes_server_port(tmp_path, capsys, jobs, port):
+    """Pier's proxy reaches the server only on 443; other workloads pick a port."""
+    kvv = {"ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4", "jobs": jobs}
+    parse_workload.main(str(write_workload(tmp_path, 7200, kvv=kvv)))
+
+    assert f"WORKLOAD_SERVER_PORT={port}\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("value", [0, -1, True, "7200"])

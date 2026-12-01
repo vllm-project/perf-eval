@@ -537,12 +537,16 @@ def bfcl_tsv(bfcl: dict) -> str:
 
 
 # run_eval.sh jobs (Kimi-Vendor-Verifier); `<job>:<effort>` for the effort jobs.
-# `all` is excluded: it stops at the first failing job.
+# `all` is excluded: it stops at the first failing job. `deepswe` is KVV's
+# agent benchmark, which runs on Pier rather than run_eval.sh.
 KVV_JOB = re.compile(
     r"verify_(parameters|tool_call_json_schema|toolcall_result_reject|prompt_tokens|k3_features)"
     r"|beam_(generate|judge)|(ocrbench|MMMU_pro|AIME)_(non_)?thinking|toolcall_thinking"
-    r"|(ocrbench|MMMU_pro|toolcall)_thinking_effort:(none|low|high|max)"
+    r"|(ocrbench|MMMU_pro|toolcall)_thinking_effort:(none|low|high|max)|deepswe"
 )
+# DeepSWE's agent reaches the server through Pier's proxy, which allows CONNECT
+# only to port 443.
+DEEPSWE_SERVER_PORT = 443
 
 
 def validate_kvv(kvv: dict, path: str) -> None:
@@ -629,6 +633,7 @@ def main(path: str) -> None:
     emit("BFCL_TSV", bfcl_tsv(bfcl) if bfcl else "")
     emit("KVV_REF", kvv.get("ref", ""))
     emit("KVV_JOBS", " ".join(kvv.get("jobs") or []))
+    emit("SERVER_PORT", DEEPSWE_SERVER_PORT if "deepswe" in (kvv.get("jobs") or []) else "")
     emit("BENCH_DEVICE", metadata.get("device") or gpu.lower())
     emit("BENCH_TP", tp)
     emit(
