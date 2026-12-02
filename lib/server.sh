@@ -18,7 +18,8 @@
 #
 # After start_server, vLLM logs are streamed to stdout (prefixed with `[vllm]`)
 # so build output reflects server startup progress in real time. The streamer's
-# PID is held in $VLLM_LOGS_PID; stop_server kills it.
+# PID is held in $VLLM_LOGS_PID; stop_server kills it. The native streamer also
+# ends by itself when the server process exits.
 
 SERVER_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -69,7 +70,10 @@ start_server() {
     "${launcher[@]}" "$model" --port "$port" $serve_args >"$log_file" 2>&1 &
     VLLM_SERVER_PID=$!
     echo "--- :memo: streaming vllm logs"
-    ( tail -f "$log_file" 2>/dev/null | stdbuf -oL -eL sed 's/^/[vllm] /' ) &
+    # --pid: killing the subshell leaves tail and sed running, and sed holds
+    # our stdout open, so whatever reads run.sh's output never sees EOF. tail
+    # exits (after printing the rest of the log) once the server is gone.
+    ( tail -f --pid="$VLLM_SERVER_PID" "$log_file" 2>/dev/null | stdbuf -oL -eL sed 's/^/[vllm] /' ) &
     VLLM_LOGS_PID=$!
     return
   fi

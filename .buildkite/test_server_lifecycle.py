@@ -5,8 +5,10 @@ import hashlib
 import http.server
 import json
 import os
+import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -93,6 +95,33 @@ def test_stop_process_is_bounded_when_term_is_ignored():
     )
     assert result.returncode == 0, result.stderr
     assert time.monotonic() - started < 3
+
+
+def test_native_log_streamer_releases_stdout_after_stop_server():
+    # run.sh's output is always read through a pipe (Buildkite, `| tee`); a
+    # streamer that outlives stop_server keeps that pipe open after exit.
+    with tempfile.TemporaryDirectory() as tmp:
+        fake = os.path.join(tmp, "vllm")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho fake vllm up\nexec sleep 30\n")
+        os.chmod(fake, 0o755)
+        proc = subprocess.Popen(
+            ["bash", "-c", f"source {SERVER_SH!r}; "
+             "start_server perf-eval-test-streamer 1 none org/model '' '' native; "
+             "sleep 1; stop_server perf-eval-test-streamer"],
+            env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"},
+            stdout=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            out, _ = proc.communicate(timeout=5)
+        finally:
+            # On failure tail and sed are still alive in the session's group.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    assert proc.returncode == 0
+    assert "[vllm] fake vllm up" in out
 
 
 def test_readiness_fails_promptly_for_stopped_or_removed_docker_container():
