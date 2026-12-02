@@ -124,6 +124,29 @@ def test_native_log_streamer_releases_stdout_after_stop_server():
     assert "[vllm] fake vllm up" in out
 
 
+def test_stop_server_stops_what_the_native_server_leaves_running():
+    # vLLM's engine core and workers hold the GPUs; if they outlive the API
+    # server, the next server on the GPUs (the KVV judge) can't start.
+    with tempfile.TemporaryDirectory() as tmp:
+        child_file = os.path.join(tmp, "child")
+        result = run_bash(
+            f"bash -c 'sleep 30 & echo $! > {child_file}; wait' >/dev/null 2>&1 & "
+            "VLLM_SERVER_PID=$!; sleep 0.5; stop_server perf-eval-test-tree",
+        )
+        with open(child_file) as f:
+            child = f.read().strip()
+    try:
+        # A killed child a non-reaping PID 1 hasn't collected is still listed.
+        with open(f"/proc/{child}/stat") as f:
+            alive = f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        alive = False
+    if alive:
+        os.kill(int(child), signal.SIGKILL)
+    assert result.returncode == 0, result.stderr
+    assert not alive
+
+
 def test_readiness_fails_promptly_for_stopped_or_removed_docker_container():
     for inspect_result in ("echo false", "return 1"):
         result = run_bash(

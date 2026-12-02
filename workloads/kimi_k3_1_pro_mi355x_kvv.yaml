@@ -2,9 +2,10 @@
 # for a K3 model plus DeepSWE. https://github.com/MoonshotAI/Kimi-Vendor-Verifier
 # The benchmarks run at effort max only, the one effort KVV's K3.1 Pro table
 # reports; `run_eval.sh all` also runs low and high, left out by choice.
-# KVV judges BEAM with `kimi-k2.6`; here K3.1 Pro judges its own answers,
-# served under that name too, so the BEAM score is not directly comparable to
-# KVV's table.
+# BEAM is judged by `kimi-k2.6`, as in KVV: after the other jobs, run.sh stops
+# K3.1 Pro and serves the judge (kvv.judge) in its place, so beam_judge runs
+# last rather than in run_eval.sh's order. It reads only beam_generate's
+# answers, so its inputs are the same.
 # DeepSWE runs on Pier (see lib/run_deepswe.py): it needs a Docker daemon with
 # compose v2 that sees results/ at the same path, and the server on port 443,
 # which the workload then binds (root or CAP_NET_BIND_SERVICE). Only one such
@@ -31,7 +32,6 @@ vllm:
     VLLM_USE_BREAKABLE_CUDAGRAPH: 0
     VLLM_ROCM_USE_AITER_MOE_SITUV2: 1
   serve_args: >-
-    --served-model-name moonshotai/Kimi-K3.1-Pro kimi-k2.6
     --tensor-parallel-size 8
     --trust-remote-code
     --gpu-memory-utilization 0.88
@@ -42,7 +42,7 @@ vllm:
 
 kvv:
   ref: 7b938c38bbd89c2404a9ed5e7cb40da8079206b4
-  # run_eval.sh all's order, then DeepSWE.
+  # run_eval.sh all's order, then DeepSWE, with beam_judge moved last.
   jobs:
     - verify_parameters
     - verify_tool_call_json_schema
@@ -50,8 +50,18 @@ kvv:
     - verify_prompt_tokens
     - verify_k3_features
     - beam_generate
-    - beam_judge
     - ocrbench_thinking_effort:max
     - MMMU_pro_thinking_effort:max
     - toolcall_thinking_effort:max
     - deepswe
+    - beam_judge
+  # Served as kimi-k2.6, the name run_eval.sh's beam_judge asks for. BEAM reads
+  # the judge's message content, so the reasoning parser keeps its thinking out.
+  judge:
+    model: moonshotai/Kimi-K2.6
+    env:
+      VLLM_ROCM_USE_AITER: 1
+    serve_args: >-
+      --tensor-parallel-size 8
+      --trust-remote-code
+      --reasoning-parser kimi_k2

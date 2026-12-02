@@ -5,8 +5,8 @@ Usage: eval "$(python3 lib/parse_workload.py workloads/foo.yaml)"
 The README documents the recipe schema. This script validates it and
 projects it into shell variables: top-level metadata, server config
 (image, model, serve_args, env, runtime), the lm_eval task list, the
-vllm_bench config list, the kvv jobs, and bench ingest metadata
-(device/tp/precision).
+vllm_bench config list, the kvv jobs and BEAM judge server, and bench ingest
+metadata (device/tp/precision).
 
 Image precedence: VLLM_IMAGE_CUDA / VLLM_IMAGE_ROCM (whichever matches the
 workload's GPU) > VLLM_IMAGE > VLLM_COMMIT > workload `vllm.image` >
@@ -547,11 +547,15 @@ KVV_JOB = re.compile(
 # DeepSWE's agent reaches the server through Pier's proxy, which allows CONNECT
 # only to port 443.
 DEEPSWE_SERVER_PORT = 443
+# The judge model name run_eval.sh's beam_judge asks for.
+KVV_JUDGE_NAME = "kimi-k2.6"
+KVV_FIELDS = {"ref", "jobs", "judge"}
+KVV_JUDGE_FIELDS = {"model", "serve_args", "env"}
 
 
 def validate_kvv(kvv: dict, path: str) -> None:
-    if set(kvv) - {"ref", "jobs"}:
-        sys.exit(f"{path}: kvv block has unsupported fields {sorted(set(kvv) - {'ref', 'jobs'})}")
+    if set(kvv) - KVV_FIELDS:
+        sys.exit(f"{path}: kvv block has unsupported fields {sorted(set(kvv) - KVV_FIELDS)}")
     if not re.fullmatch(r"[0-9a-f]{40}", str(kvv.get("ref"))):
         sys.exit(f"{path}: kvv.ref must be a full Kimi-Vendor-Verifier commit SHA")
     jobs = kvv.get("jobs")
@@ -560,9 +564,45 @@ def validate_kvv(kvv: dict, path: str) -> None:
     for job in jobs:
         if not isinstance(job, str) or not KVV_JOB.fullmatch(job):
             sys.exit(f"{path}: unknown kvv job {job!r}")
-    # beam_judge scores the answers beam_generate writes in the same run.
-    if "beam_judge" in jobs and "beam_generate" not in jobs[:jobs.index("beam_judge")]:
+    judge = kvv.get("judge")
+    if "beam_judge" not in jobs:
+        if judge is not None:
+            sys.exit(f"{path}: kvv.judge is only used by the beam_judge job")
+        return
+    # beam_judge scores the answers beam_generate writes in the same run. Its
+    # judge replaces the served model on the GPUs (see run.sh), so nothing that
+    # needs the model under test can follow it.
+    if "beam_generate" not in jobs[:jobs.index("beam_judge")]:
         sys.exit(f"{path}: kvv job beam_judge must come after beam_generate")
+    if jobs[-1] != "beam_judge":
+        sys.exit(f"{path}: kvv job beam_judge must be the last job: the judge replaces the server")
+    if not isinstance(judge, dict):
+        sys.exit(f"{path}: kvv job beam_judge requires a kvv.judge block for {KVV_JUDGE_NAME}")
+    if set(judge) - KVV_JUDGE_FIELDS:
+        sys.exit(f"{path}: kvv.judge has unsupported fields {sorted(set(judge) - KVV_JUDGE_FIELDS)}")
+    if not isinstance(judge.get("model"), str) or not judge["model"]:
+        sys.exit(f"{path}: kvv.judge requires a model")
+    serve_args = judge.get("serve_args") or ""
+    if not isinstance(serve_args, str):
+        sys.exit(f"{path}: kvv.judge.serve_args must be a string")
+    if any(t == "--served-model-name" or t.startswith("--served-model-name=")
+           for t in serve_args.split()):
+        sys.exit(f"{path}: kvv.judge.serve_args must not set --served-model-name; "
+                 f"the judge is served as {KVV_JUDGE_NAME}")
+    if not isinstance(judge.get("env") or {}, dict):
+        sys.exit(f"{path}: kvv.judge.env must be a mapping")
+
+
+def server_env(profile: dict, env: dict | None) -> dict:
+    """A server's env: the profile's, then the workload's, then HF_HOME."""
+    env = {**(profile.get("env") or {}), **(env or {})}
+    if "HF_HOME" not in env and profile.get("hf_home"):
+        env["HF_HOME"] = profile["hf_home"]
+    return env
+
+
+def env_lines(env: dict) -> str:
+    return "\n".join(f"{k}={fmt(v)}" for k, v in env.items())
 
 
 def main(path: str) -> None:
@@ -609,9 +649,14 @@ def main(path: str) -> None:
 
     serve_args = apply_default_serve_args(serve_args, profile.get("default_serve_args"))
     image, vllm_commit = resolve_image(vllm, profile)
-    env = {**(profile.get("env") or {}), **(vllm.get("env") or {})}
-    if "HF_HOME" not in env and profile.get("hf_home"):
-        env["HF_HOME"] = profile["hf_home"]
+    env = server_env(profile, vllm.get("env"))
+    judge = kvv.get("judge") or {}
+    judge_serve_args = ""
+    if judge:
+        judge_serve_args = apply_default_serve_args(
+            f"--served-model-name {KVV_JUDGE_NAME} {judge.get('serve_args') or ''}",
+            profile.get("default_serve_args"),
+        )
 
     metadata = bench.get("metadata") or {}
     tp = metadata.get("tp")
@@ -626,7 +671,7 @@ def main(path: str) -> None:
     emit("SERVER_STARTUP_TIMEOUT", startup_timeout_s)
     emit("SERVER_RUNTIME", profile.get("server_runtime", "docker"))
     emit("NSYS", "true" if nsys_enabled(profile) else "false")
-    emit("ENV", "\n".join(f"{k}={fmt(v)}" for k, v in env.items()))
+    emit("ENV", env_lines(env))
     emit("LM_EVAL_TASKS_TSV", task_tsv(tasks, lm_eval.get("model_args") or {}))
     emit("VLLM_BENCH_TSV", bench_tsv(bench_configs, path))
     emit("AIPERF_TSV", aiperf_tsv(aiperf_configs, path))
@@ -634,6 +679,10 @@ def main(path: str) -> None:
     emit("KVV_REF", kvv.get("ref", ""))
     emit("KVV_JOBS", " ".join(kvv.get("jobs") or []))
     emit("SERVER_PORT", DEEPSWE_SERVER_PORT if "deepswe" in (kvv.get("jobs") or []) else "")
+    emit("KVV_JUDGE_MODEL", judge.get("model", ""))
+    emit("KVV_JUDGE_NAME", KVV_JUDGE_NAME if judge else "")
+    emit("KVV_JUDGE_SERVE_ARGS", judge_serve_args)
+    emit("KVV_JUDGE_ENV", env_lines(server_env(profile, judge.get("env"))) if judge else "")
     emit("BENCH_DEVICE", metadata.get("device") or gpu.lower())
     emit("BENCH_TP", tp)
     emit(

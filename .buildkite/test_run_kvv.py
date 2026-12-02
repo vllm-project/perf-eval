@@ -132,12 +132,26 @@ class DeepSWEScoreTest(unittest.TestCase):
 class WorkloadTest(unittest.TestCase):
     def test_kvv_jobs(self):
         ref = "7b938c38bbd89c2404a9ed5e7cb40da8079206b4"
+        judge = {"model": "org/judge", "serve_args": "-tp 8", "env": {"A": 1}}
+        beam = ["beam_generate", "beam_judge"]
         parse_workload.validate_kvv(
-            {"ref": ref, "jobs": ["beam_generate", "verify_k3_features", "beam_judge",
-                                  "MMMU_pro_thinking_effort:max", "deepswe"]}, "w")
+            {"ref": ref, "jobs": ["beam_generate", "verify_k3_features",
+                                  "MMMU_pro_thinking_effort:max", "deepswe", "beam_judge"],
+             "judge": judge}, "w")
+        parse_workload.validate_kvv({"ref": ref, "jobs": beam, "judge": {"model": "org/judge"}}, "w")
         for bad in ({"ref": ref, "jobs": ["all"]}, {"ref": ref, "jobs": ["MMMU_pro_thinking_effort"]},
                     {"ref": "main", "jobs": ["beam_generate"]}, {"ref": ref, "jobs": []},
-                    {"ref": ref, "jobs": ["beam_judge"]}, {"ref": ref, "jobs": ["beam_judge", "beam_generate"]}):
+                    {"ref": ref, "jobs": ["beam_judge"], "judge": judge},
+                    {"ref": ref, "jobs": ["beam_judge", "beam_generate"], "judge": judge},
+                    # The judge replaces the server, so nothing may follow it.
+                    {"ref": ref, "jobs": [*beam, "deepswe"], "judge": judge},
+                    {"ref": ref, "jobs": beam},
+                    {"ref": ref, "jobs": ["beam_generate"], "judge": judge},
+                    {"ref": ref, "jobs": beam, "judge": {"serve_args": "-tp 8"}},
+                    {"ref": ref, "jobs": beam, "judge": {**judge, "image": "x"}},
+                    {"ref": ref, "jobs": beam, "judge": {**judge, "env": ["A=1"]}},
+                    {"ref": ref, "jobs": beam, "judge": {**judge, "serve_args": "--served-model-name j"}},
+                    {"ref": ref, "jobs": beam, "judge": {**judge, "serve_args": "--served-model-name=j"}}):
             with self.assertRaises(SystemExit, msg=bad):
                 parse_workload.validate_kvv(bad, "w")
 

@@ -71,6 +71,44 @@ def test_deepswe_fixes_server_port(tmp_path, capsys, jobs, port):
     assert f"WORKLOAD_SERVER_PORT={port}\n" in capsys.readouterr().out
 
 
+def test_kvv_judge_is_served_as_kimi_k2_6_with_profile_defaults(tmp_path, capsys):
+    """The judge replaces the server: the profile's defaults apply to it, the
+    served model's own env does not."""
+    kvv = {
+        "ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4",
+        "jobs": ["beam_generate", "beam_judge"],
+        "judge": {"model": "org/judge", "serve_args": "-tp 8", "env": {"JUDGE": 1}},
+    }
+    workload = write_workload(tmp_path, 7200, kvv=kvv)
+    data = yaml.safe_load(workload.read_text())
+    data["vllm"]["env"] = {"SERVED": 1}
+    workload.write_text(yaml.safe_dump(data))
+    (tmp_path / "lib" / "gpu_profiles.yaml").write_text(yaml.safe_dump({"H200": {
+        "env": {"PROFILE": 1},
+        "hf_home": "/hf",
+        "default_serve_args": {"--load-format": "fastsafetensors"},
+    }}))
+
+    parse_workload.main(str(workload))
+    out = capsys.readouterr().out
+
+    assert "WORKLOAD_KVV_JUDGE_MODEL=org/judge\n" in out
+    assert "WORKLOAD_KVV_JUDGE_NAME=kimi-k2.6\n" in out
+    assert ("WORKLOAD_KVV_JUDGE_SERVE_ARGS='--served-model-name kimi-k2.6 -tp 8 "
+            "--load-format fastsafetensors'\n") in out
+    assert "WORKLOAD_KVV_JUDGE_ENV='PROFILE=1\nJUDGE=1\nHF_HOME=/hf'\n" in out
+    assert "WORKLOAD_ENV='PROFILE=1\nSERVED=1\nHF_HOME=/hf'\n" in out
+
+
+def test_no_kvv_judge_without_beam_judge(tmp_path, capsys):
+    kvv = {"ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4", "jobs": ["verify_parameters"]}
+    parse_workload.main(str(write_workload(tmp_path, 7200, kvv=kvv)))
+    out = capsys.readouterr().out
+
+    for name in ("MODEL", "NAME", "SERVE_ARGS", "ENV"):
+        assert f"WORKLOAD_KVV_JUDGE_{name}=''\n" in out
+
+
 @pytest.mark.parametrize("value", [0, -1, True, "7200"])
 def test_rejects_invalid_server_startup_timeout(tmp_path, value):
     with pytest.raises(SystemExit, match="must be a positive integer"):
