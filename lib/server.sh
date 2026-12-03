@@ -5,7 +5,7 @@
 #   pick_server_port
 #   start_server <container> <port> <image> <model> <serve_args> <env> [runtime]
 #   wait_healthy <port> [timeout_s=3600] [expected_model]
-#   stop_server  <container>
+#   stop_server  <container>    (a native server's whole process tree)
 #
 # `env` is a newline-separated list of KEY=VALUE pairs. For Docker runtime,
 # each value is injected into the container with -e. As a special case, HF_HOME
@@ -18,7 +18,8 @@
 #
 # After start_server, vLLM logs are streamed to stdout (prefixed with `[vllm]`)
 # so build output reflects server startup progress in real time. The streamer's
-# PID is held in $VLLM_LOGS_PID; stop_server kills it.
+# PID is held in $VLLM_LOGS_PID; stop_server kills it. The native streamer also
+# ends by itself when the server process exits.
 
 SERVER_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -69,7 +70,10 @@ start_server() {
     "${launcher[@]}" "$model" --port "$port" $serve_args >"$log_file" 2>&1 &
     VLLM_SERVER_PID=$!
     echo "--- :memo: streaming vllm logs"
-    ( tail -f "$log_file" 2>/dev/null | stdbuf -oL -eL sed 's/^/[vllm] /' ) &
+    # --pid: killing the subshell leaves tail and sed running, and sed holds
+    # our stdout open, so whatever reads run.sh's output never sees EOF. tail
+    # exits (after printing the rest of the log) once the server is gone.
+    ( tail -f --pid="$VLLM_SERVER_PID" "$log_file" 2>/dev/null | stdbuf -oL -eL sed 's/^/[vllm] /' ) &
     VLLM_LOGS_PID=$!
     return
   fi
@@ -186,12 +190,42 @@ stop_process() {
   wait "$pid" 2>/dev/null || true
 }
 
+# Every process below $1, read from /proc so it needs nothing but python3.
+descendant_pids() {
+  python3 - "$1" <<'PY'
+import os
+import sys
+
+children = {}
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, IndexError, ValueError):
+        continue
+    children.setdefault(ppid, []).append(pid)
+todo = [sys.argv[1]]
+while todo:
+    for child in children.get(int(todo.pop()), []):
+        print(child)
+        todo.append(child)
+PY
+}
+
 stop_server() {
-  local container=$1
+  local container=$1 pid tree=()
+  # A native server's engine core and workers hold the GPUs and outlive the API
+  # server if it is killed mid-shutdown, and the next server on these GPUs (the
+  # KVV judge) can't start until they are gone. List them before the stop, give
+  # vLLM time for its own shutdown (it waits up to 15s on the engine), then stop
+  # whatever is left.
+  [[ -n "${VLLM_SERVER_PID:-}" ]] && mapfile -t tree < <(descendant_pids "$VLLM_SERVER_PID")
   # Stop the server/container before its log follower. If the follower's
   # pipeline does not propagate TERM, stop_process escalates after a bounded
   # wait instead of hanging the job until Buildkite's timeout.
-  stop_process "${VLLM_SERVER_PID:-}"
+  stop_process "${VLLM_SERVER_PID:-}" 30
+  for pid in "${tree[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${tree[@]}"; do stop_process "$pid"; done
   docker rm -f "$container" >/dev/null 2>&1 || true
   stop_process "${VLLM_LOGS_PID:-}"
 }

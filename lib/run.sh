@@ -24,7 +24,8 @@ eval "$WORKLOAD_EXPORTS"
 export WORKLOAD_IMAGE WORKLOAD_VLLM_COMMIT WORKLOAD_SERVER_RUNTIME
 echo "image: $WORKLOAD_IMAGE  commit: ${WORKLOAD_VLLM_COMMIT:-unknown}"
 
-PORT="${PERF_EVAL_SERVER_PORT:-$(pick_server_port)}"
+# A workload that needs a fixed port (KVV's DeepSWE: 443) sets it.
+PORT="${PERF_EVAL_SERVER_PORT:-${WORKLOAD_SERVER_PORT:-$(pick_server_port)}}"
 CONTAINER="perf-eval-${WORKLOAD_NAME}-$$"
 RESULTS_DIR="results/${WORKLOAD_NAME}"
 BASE_URL="http://localhost:${PORT}"
@@ -86,7 +87,7 @@ while IFS=$'\t' read -r aname aargs; do
 done <<< "$WORKLOAD_AIPERF_TSV"
 
 if [[ "${BENCH_ONLY:-}" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss])$ ]]; then
-  echo "--- :stopwatch: BENCH_ONLY set; skipping lm_eval and bfcl tasks"
+  echo "--- :stopwatch: BENCH_ONLY set; skipping lm_eval, bfcl, and kvv tasks"
   exit 0
 fi
 
@@ -130,3 +131,47 @@ while IFS=$'\t' read -r category num_threads temperature maximum_step_limit max_
       ${INGEST_NO_SAMPLES:+--no-samples} || true
   fi
 done <<< "$WORKLOAD_BFCL_TSV"
+
+# BEAM's judge is KVV's kimi-k2.6, not the model under test. Both don't fit on
+# the GPUs at once, so the judge replaces the server on the same port;
+# parse_workload.py keeps beam_judge the last job.
+start_kvv_judge() {
+  echo "--- :scales: replacing ${WORKLOAD_MODEL} with the BEAM judge ${WORKLOAD_KVV_JUDGE_MODEL}"
+  nsys_finalize "$CONTAINER"
+  NSYS_REPORT=""
+  stop_server "$CONTAINER"
+  # A native server's env was exported into this shell; the judge gets the
+  # profile's env and its own, not the served model's.
+  if [[ "$WORKLOAD_SERVER_RUNTIME" == native ]]; then
+    while IFS= read -r kv; do
+      [[ -n "$kv" ]] && unset "${kv%%=*}"
+    done <<< "$WORKLOAD_ENV"
+  fi
+  CONTAINER="${CONTAINER}-judge"
+  start_server "$CONTAINER" "$PORT" "$WORKLOAD_IMAGE" "$WORKLOAD_KVV_JUDGE_MODEL" \
+               "$WORKLOAD_KVV_JUDGE_SERVE_ARGS" "$WORKLOAD_KVV_JUDGE_ENV" "$WORKLOAD_SERVER_RUNTIME"
+  wait_healthy "$PORT" "$WORKLOAD_SERVER_STARTUP_TIMEOUT" "$WORKLOAD_KVV_JUDGE_NAME"
+}
+
+# Kimi Vendor Verifier: every job runs and is ingested; the step fails at the
+# end if any job did.
+kvv_failed=()
+for job in $WORKLOAD_KVV_JOBS; do
+  echo "--- :white_check_mark: kvv ${job}"
+  dir="${RESULTS_DIR}/kvv-${job//:/-}" task="kvv_${job//[-:]/_}"
+  if [[ "$job" == beam_judge ]] && ! start_kvv_judge; then
+    kvv_failed+=("$job")
+    continue
+  fi
+  python3 "$DIR/run_kvv.py" "$WORKLOAD_MODEL" "$BASE_URL" "$job" \
+    "$WORKLOAD_KVV_REF" "$dir" "$task" </dev/null || kvv_failed+=("$job")
+  python3 "$DIR/ingest.py" --results-dir "$dir" --workload "$WORKLOAD_NAME" \
+    --task "$task" ${INGEST_NO_SAMPLES:+--no-samples} || true
+done
+if [[ -f "${RESULTS_DIR}/kvv-summary.md" ]] && command -v buildkite-agent >/dev/null; then
+  { echo "**${WORKLOAD_NAME}**: Kimi Vendor Verifier @ ${WORKLOAD_KVV_REF:0:12}"; echo
+    cat "${RESULTS_DIR}/kvv-summary.md"; } |
+    buildkite-agent annotate --style "$([[ ${#kvv_failed[@]} -eq 0 ]] && echo success || echo error)" \
+      --context "kvv-${WORKLOAD_NAME}" || true
+fi
+[[ ${#kvv_failed[@]} -eq 0 ]] || { echo "kvv jobs failed: ${kvv_failed[*]}" >&2; exit 1; }
