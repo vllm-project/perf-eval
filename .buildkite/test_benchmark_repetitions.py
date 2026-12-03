@@ -125,24 +125,32 @@ def test_aggregate_rejects_mismatched_identity():
         raise AssertionError("accepted mismatched model identities")
 
 
-def test_all_h200_benchmarks_use_saturated_warmups_and_three_runs():
+def test_h200_and_rocm_benchmarks_use_saturated_warmups_and_three_runs():
     import yaml
 
     workload_dir = os.path.join(ROOT, "workloads")
+    suffixes = ("_h200.yaml", "_mi300x.yaml", "_mi355x.yaml")
+    for suffix in suffixes:
+        assert any(
+            name.endswith(suffix) for name in os.listdir(workload_dir)
+        ), f"no {suffix} workloads found"
     paths = sorted(
         os.path.join(workload_dir, name)
         for name in os.listdir(workload_dir)
-        if name.endswith("_h200.yaml")
+        if name.endswith(suffixes)
     )
-    assert paths, "no H200 workloads found"
     for path in paths:
         with open(path) as f:
             workload = yaml.safe_load(f)
         for config in (workload.get("vllm_bench") or {}).get("configs") or []:
             assert config.get("repetitions") == 3, path
-            assert (config.get("args") or {}).get("num_warmups") == config.get(
-                "max_concurrency"
-            ), path
+            warmups = config.get(
+                "num_warmups", (config.get("args") or {}).get("num_warmups")
+            )
+            assert warmups, path
+            # Sweeps set warmups per concurrency; single runs warm up one wave.
+            if not isinstance(warmups, list):
+                assert warmups == config.get("max_concurrency"), path
 
 
 def test_long_h200_workloads_have_expected_timeouts():
