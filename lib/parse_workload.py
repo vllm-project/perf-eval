@@ -29,7 +29,7 @@ import yaml
 TASK_FIELDS = {"name", "num_fewshot", "model_args", "chat", "gen_kwargs"}
 BENCH_FIELDS = {
     "name", "backend", "dataset", "input_len", "output_len",
-    "num_prompts", "max_concurrency", "repetitions", "args",
+    "num_prompts", "max_concurrency", "num_warmups", "repetitions", "args",
     "speed_bench_dataset_subset", "speed_bench_category",
 }
 BENCH_REQUIRED = ("name", "input_len", "output_len", "num_prompts", "max_concurrency")
@@ -403,8 +403,21 @@ def bench_tsv(configs: list, path: str) -> str:
             v = c.get(key)  # noqa: B023
             return str(v) if v not in (None, "") else "-"
 
-        encoded_args = encode_bench_args(c.get("args"), c["name"], path)
-        for run_name, nprompts, conc in expand_bench_config(c, path):
+        runs = expand_bench_config(c, path)
+        # num_warmups, like num_prompts, may be a per-concurrency list.
+        warmups = c.get("num_warmups")
+        if not isinstance(warmups, list):
+            warmups = [warmups] * len(runs)
+        elif len(warmups) != len(runs):
+            sys.exit(
+                f"{path}: vllm_bench config {c['name']!r} num_warmups list must "
+                "match max_concurrency"
+            )
+        for (run_name, nprompts, conc), nwarmups in zip(runs, warmups):
+            args = c.get("args")
+            if nwarmups is not None:
+                args = {**(args or {}), "num_warmups": nwarmups}
+            encoded_args = encode_bench_args(args, c["name"], path)
             if run_name in seen:
                 sys.exit(f"{path}: duplicate vllm_bench config name {run_name!r}")
             seen.add(run_name)

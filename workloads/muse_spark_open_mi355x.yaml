@@ -63,8 +63,11 @@ vllm_bench:
       output_len: 1024
       num_prompts: 512
       max_concurrency: 128
+      repetitions: 3
       speed_bench_dataset_subset: throughput_8k
       speed_bench_category: low_entropy
+      args:
+        num_warmups: 128
     - name: 1k-in-1k-out
       backend: openai
       dataset: random
@@ -72,5 +75,7 @@ vllm_bench:
       output_len: 1024
       num_prompts: [10, 256, 512]
       max_concurrency: [1, 64, 128]
+      num_warmups: [10, 128, 128]
+      repetitions: 3
       speed_bench_dataset_subset: throughput_8k
       speed_bench_category: low_entropy
