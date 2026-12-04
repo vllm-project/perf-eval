@@ -18,7 +18,7 @@ IMAGE_VARS = ("VLLM_IMAGE", "VLLM_IMAGE_CUDA", "VLLM_IMAGE_ROCM", "VLLM_COMMIT")
 @pytest.fixture(autouse=True)
 def build_env(monkeypatch):
     """Resolve images from what the test sets, not what the build's env pins."""
-    for var in IMAGE_VARS:
+    for var in (*IMAGE_VARS, "KVV_STEP"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -65,7 +65,7 @@ def test_kvv_judge_is_served_as_kimi_k2_6_with_profile_defaults(tmp_path, capsys
     served model's own env does not."""
     kvv = {
         "ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4",
-        "jobs": ["beam_generate", "beam_judge"],
+        "steps": {"beam": ["beam_generate", "beam_judge"]},
         "judge": {"model": "org/judge", "serve_args": "-tp 8", "env": {"JUDGE": 1}},
     }
     workload = write_workload(tmp_path, 7200, kvv=kvv)
@@ -90,12 +90,64 @@ def test_kvv_judge_is_served_as_kimi_k2_6_with_profile_defaults(tmp_path, capsys
 
 
 def test_no_kvv_judge_without_beam_judge(tmp_path, capsys):
-    kvv = {"ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4", "jobs": ["verify_parameters"]}
+    kvv = {"ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4", "steps": {"verify": ["verify_parameters"]}}
     parse_workload.main(str(write_workload(tmp_path, 7200, kvv=kvv)))
     out = capsys.readouterr().out
 
     for name in ("MODEL", "NAME", "SERVE_ARGS", "ENV"):
         assert f"WORKLOAD_KVV_JUDGE_{name}=''\n" in out
+
+
+KVV_REF = "7b938c38bbd89c2404a9ed5e7cb40da8079206b4"
+
+
+def write_kvv_steps(tmp_path, **extra):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "workloads").mkdir()
+    (tmp_path / "lib" / "gpu_profiles.yaml").write_text(yaml.safe_dump({"H200": {}}))
+    workload = tmp_path / "workloads" / "workload.yaml"
+    workload.write_text(yaml.safe_dump({
+        "name": "test", "gpu": "H200", "vllm": {"model": "test/model"},
+        "kvv": {"ref": KVV_REF, "judge": {"model": "org/judge"},
+                "steps": {"verify": ["verify_parameters", "verify_k3_features"],
+                          "generate": ["beam_generate"], "judge": ["beam_judge"]}},
+        **extra,
+    }, sort_keys=False))
+    return str(workload)
+
+
+@pytest.mark.parametrize(
+    ("step", "jobs"),
+    [
+        (None, "'verify_parameters verify_k3_features beam_generate beam_judge'"),
+        ("verify", "'verify_parameters verify_k3_features'"),
+        ("judge", "beam_judge"),
+    ],
+)
+def test_kvv_step_runs_its_jobs(tmp_path, monkeypatch, capsys, step, jobs):
+    """generate_pipeline.py runs each kvv step with KVV_STEP set to its name;
+    without it, the jobs all run in order."""
+    if step is not None:
+        monkeypatch.setenv("KVV_STEP", step)
+    parse_workload.main(write_kvv_steps(tmp_path))
+
+    assert f"WORKLOAD_KVV_JOBS={jobs}\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("step", "extra", "match"),
+    [
+        ("missing", {}, "KVV_STEP=missing"),
+        (None, {"vllm_bench": {"configs": [{"name": "smoke", "input_len": 1, "output_len": 1,
+                                            "num_prompts": 1, "max_concurrency": 1}]}},
+         "several kvv steps"),
+    ],
+)
+def test_rejects_kvv_step_mismatch(tmp_path, monkeypatch, step, extra, match):
+    if step is not None:
+        monkeypatch.setenv("KVV_STEP", step)
+    with pytest.raises(SystemExit, match=match):
+        parse_workload.main(write_kvv_steps(tmp_path, **extra))
 
 
 @pytest.mark.parametrize("value", [0, -1, True, "7200"])

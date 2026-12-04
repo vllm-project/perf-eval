@@ -5,8 +5,9 @@ Usage: python3 lib/run_kvv.py <model> <base_url> <job> <ref> <out_dir> <task>
 KVV (https://github.com/MoonshotAI/Kimi-Vendor-Verifier) is cloned at <ref>
 into $KVV_CACHE_DIR (default .kvv/), with its git-lfs files fetched over
 HTTPS so the image needs no git-lfs, and the job runs through KVV's own
-`run_eval.sh <job>`. The local server is also the BEAM judge: run_eval.sh
-asks for `kimi-k2.6`, so a workload with BEAM serves that name as an alias.
+`run_eval.sh <job>`. For beam_judge, run.sh serves the judge `kimi-k2.6` at
+<base_url>, and the answers are those beam_generate left in the checkout or,
+from another step, the file $KVV_BEAM_ANSWERS.
 
 <out_dir> gets the job's log and reports, a summary.json and, for scored
 jobs, an lm_eval-format results_<ts>.json for ingest.py. A row is appended to
@@ -206,13 +207,20 @@ def main() -> None:
 
     # Remove what an earlier job left in the checkout. BEAM resumes from its
     # output files, so beam_generate starts from no answers; the answers stay
-    # for beam_judge, which parse_workload.py requires after beam_generate.
+    # for beam_judge, which parse_workload.py requires after beam_generate
+    # unless they come from another step.
+    answers = root / "beam" / "answers.jsonl"
     stale = [*root.glob("*-report.*"), root / "logs" / "kimi_retry.log", root / "beam" / "scores.jsonl"]
     if job == "beam_generate":
-        stale.append(root / "beam" / "answers.jsonl")
+        stale.append(answers)
     for p in stale:
         p.unlink(missing_ok=True)
     shutil.rmtree(out_dir / "inspect", ignore_errors=True)
+    given = os.environ.get("KVV_BEAM_ANSWERS") if job == "beam_judge" else None
+    if given:
+        if not Path(given).is_file():
+            sys.exit(f"[kvv] beam_judge: no beam_generate answers at {given}")
+        shutil.copy2(given, answers)
 
     api = base_url.rstrip("/") + "/v1"
     # perf-eval's venv is active in CI; run_eval.sh must use KVV's own uv venv.

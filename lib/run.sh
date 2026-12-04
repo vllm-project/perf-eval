@@ -45,9 +45,15 @@ fi
 
 trap 'nsys_finalize "$CONTAINER"; stop_server "$CONTAINER"' EXIT
 
-start_server "$CONTAINER" "$PORT" "$WORKLOAD_IMAGE" "$WORKLOAD_MODEL" \
-             "$WORKLOAD_SERVE_ARGS" "$WORKLOAD_ENV" "$WORKLOAD_SERVER_RUNTIME"
-wait_healthy "$PORT" "$WORKLOAD_SERVER_STARTUP_TIMEOUT" "$WORKLOAD_MODEL"
+# A kvv step of only beam_judge serves only its judge, and scores the answers
+# an earlier step's beam_generate saved (generate_pipeline.py downloads them).
+if [[ "$WORKLOAD_KVV_JOBS" == beam_judge ]]; then
+  export KVV_BEAM_ANSWERS="${RESULTS_DIR}/kvv-beam_generate/answers.jsonl"
+else
+  start_server "$CONTAINER" "$PORT" "$WORKLOAD_IMAGE" "$WORKLOAD_MODEL" \
+               "$WORKLOAD_SERVE_ARGS" "$WORKLOAD_ENV" "$WORKLOAD_SERVER_RUNTIME"
+  wait_healthy "$PORT" "$WORKLOAD_SERVER_STARTUP_TIMEOUT" "$WORKLOAD_MODEL"
+fi
 
 # vllm bench serve runs first so we can validate perf flow without waiting
 # on a full lm_eval pass. Each config's raw json lands in
@@ -135,7 +141,7 @@ done <<< "$WORKLOAD_BFCL_TSV"
 # the GPUs at once, so the judge replaces the server on the same port;
 # parse_workload.py keeps beam_judge the last job.
 start_kvv_judge() {
-  echo "--- :scales: replacing ${WORKLOAD_MODEL} with the BEAM judge ${WORKLOAD_KVV_JUDGE_MODEL}"
+  echo "--- :scales: serving the BEAM judge ${WORKLOAD_KVV_JUDGE_MODEL}"
   nsys_finalize "$CONTAINER"
   NSYS_REPORT=""
   stop_server "$CONTAINER"
@@ -171,6 +177,6 @@ if [[ -f "${RESULTS_DIR}/kvv-summary.md" ]] && command -v buildkite-agent >/dev/
   { echo "**${WORKLOAD_NAME}**: Kimi Vendor Verifier @ ${WORKLOAD_KVV_REF:0:12}"; echo
     cat "${RESULTS_DIR}/kvv-summary.md"; } |
     buildkite-agent annotate --style "$([[ ${#kvv_failed[@]} -eq 0 ]] && echo success || echo error)" \
-      --context "kvv-${WORKLOAD_NAME}" || true
+      --context "kvv-${WORKLOAD_NAME}${KVV_STEP:+-${KVV_STEP}}" || true
 fi
 [[ ${#kvv_failed[@]} -eq 0 ]] || { echo "kvv jobs failed: ${kvv_failed[*]}" >&2; exit 1; }

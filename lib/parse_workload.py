@@ -545,7 +545,7 @@ KVV_JOB = re.compile(
 )
 # The judge model name run_eval.sh's beam_judge asks for.
 KVV_JUDGE_NAME = "kimi-k2.6"
-KVV_FIELDS = {"ref", "jobs", "judge"}
+KVV_FIELDS = {"ref", "steps", "judge"}
 KVV_JUDGE_FIELDS = {"model", "serve_args", "env"}
 
 
@@ -554,24 +554,35 @@ def validate_kvv(kvv: dict, path: str) -> None:
         sys.exit(f"{path}: kvv block has unsupported fields {sorted(set(kvv) - KVV_FIELDS)}")
     if not re.fullmatch(r"[0-9a-f]{40}", str(kvv.get("ref"))):
         sys.exit(f"{path}: kvv.ref must be a full Kimi-Vendor-Verifier commit SHA")
-    jobs = kvv.get("jobs")
-    if not isinstance(jobs, list) or not jobs:
-        sys.exit(f"{path}: kvv block requires a non-empty jobs list")
-    for job in jobs:
-        if not isinstance(job, str) or not KVV_JOB.fullmatch(job):
-            sys.exit(f"{path}: unknown kvv job {job!r}")
+    # Each step is a CI step (see generate_pipeline.py), named for its label.
+    steps = kvv.get("steps")
+    if not isinstance(steps, dict) or not steps:
+        sys.exit(f"{path}: kvv block requires steps, a mapping of step name to jobs")
+    for name, step in steps.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            sys.exit(f"{path}: kvv step name {name!r} must be letters, digits, _ or -")
+        if not isinstance(step, list) or not step:
+            sys.exit(f"{path}: kvv step {name} requires a non-empty list of jobs")
+        for job in step:
+            if not isinstance(job, str) or not KVV_JOB.fullmatch(job):
+                sys.exit(f"{path}: unknown kvv job {job!r}")
+    jobs = [job for step in steps.values() for job in step]
     judge = kvv.get("judge")
     if "beam_judge" not in jobs:
         if judge is not None:
             sys.exit(f"{path}: kvv.judge is only used by the beam_judge job")
         return
-    # beam_judge scores the answers beam_generate writes in the same run. Its
-    # judge replaces the served model on the GPUs (see run.sh), so nothing that
-    # needs the model under test can follow it.
+    # beam_judge scores the answers beam_generate writes earlier in the run,
+    # in its step or, alone in the last step, in an earlier one. Its judge replaces
+    # the served model on the GPUs (see run.sh), so nothing that needs the
+    # model under test can follow it.
     if "beam_generate" not in jobs[:jobs.index("beam_judge")]:
         sys.exit(f"{path}: kvv job beam_judge must come after beam_generate")
     if jobs[-1] != "beam_judge":
         sys.exit(f"{path}: kvv job beam_judge must be the last job: the judge replaces the server")
+    last = list(steps.values())[-1]
+    if "beam_generate" not in last and last != ["beam_judge"]:
+        sys.exit(f"{path}: kvv job beam_judge must be in beam_generate's step or alone in its own")
     if not isinstance(judge, dict):
         sys.exit(f"{path}: kvv job beam_judge requires a kvv.judge block for {KVV_JUDGE_NAME}")
     if set(judge) - KVV_JUDGE_FIELDS:
@@ -587,6 +598,21 @@ def validate_kvv(kvv: dict, path: str) -> None:
                  f"the judge is served as {KVV_JUDGE_NAME}")
     if not isinstance(judge.get("env") or {}, dict):
         sys.exit(f"{path}: kvv.judge.env must be a mapping")
+
+
+def kvv_step_jobs(data: dict, path: str) -> list:
+    """The kvv jobs this run runs: step $KVV_STEP's, which generate_pipeline.py
+    sets when kvv has several steps, or else all of them in order. A workload
+    with several kvv steps runs only kvv."""
+    steps = (data.get("kvv") or {}).get("steps") or {}
+    if len(steps) > 1 and any(data.get(k) for k in ("lm_eval", "vllm_bench", "aiperf", "bfcl")):
+        sys.exit(f"{path}: a workload with several kvv steps runs only kvv")
+    step = os.environ.get("KVV_STEP")
+    if not step:
+        return [job for jobs in steps.values() for job in jobs]
+    if step not in steps:
+        sys.exit(f"{path}: KVV_STEP={step} is not a kvv step (have {', '.join(steps)})")
+    return steps[step]
 
 
 def server_env(profile: dict, env: dict | None) -> dict:
@@ -642,6 +668,7 @@ def main(path: str) -> None:
         validate_bfcl(bfcl, serve_args, path)
     if kvv:
         validate_kvv(kvv, path)
+    kvv_jobs = kvv_step_jobs(data, path)
 
     serve_args = apply_default_serve_args(serve_args, profile.get("default_serve_args"))
     image, vllm_commit = resolve_image(vllm, profile)
@@ -673,7 +700,7 @@ def main(path: str) -> None:
     emit("AIPERF_TSV", aiperf_tsv(aiperf_configs, path))
     emit("BFCL_TSV", bfcl_tsv(bfcl) if bfcl else "")
     emit("KVV_REF", kvv.get("ref", ""))
-    emit("KVV_JOBS", " ".join(kvv.get("jobs") or []))
+    emit("KVV_JOBS", " ".join(kvv_jobs))
     emit("KVV_JUDGE_MODEL", judge.get("model", ""))
     emit("KVV_JUDGE_NAME", KVV_JUDGE_NAME if judge else "")
     emit("KVV_JUDGE_SERVE_ARGS", judge_serve_args)
