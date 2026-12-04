@@ -7,7 +7,6 @@ into $KVV_CACHE_DIR (default .kvv/), with its git-lfs files fetched over
 HTTPS so the image needs no git-lfs, and the job runs through KVV's own
 `run_eval.sh <job>`. The local server is also the BEAM judge: run_eval.sh
 asks for `kimi-k2.6`, so a workload with BEAM serves that name as an alias.
-The `deepswe` job is not a run_eval.sh job; run_deepswe.py runs it on Pier.
 
 <out_dir> gets the job's log and reports, a summary.json and, for scored
 jobs, an lm_eval-format results_<ts>.json for ingest.py. A row is appended to
@@ -72,11 +71,11 @@ def fetch_kvv(ref: str, cache: Path) -> Path:
     return root
 
 
-def run_job(cmd: list[str], cwd: Path, env: dict, log_path: Path) -> tuple[int, list[str]]:
-    """Run cmd, teeing its output to stdout and log_path."""
+def run_job(root: Path, job: str, env: dict, log_path: Path) -> tuple[int, list[str]]:
+    """run_eval.sh <job>, teeing its output to stdout and log_path."""
     lines = []
     with log_path.open("w", encoding="utf-8") as f:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, text=True,
+        proc = subprocess.Popen(["bash", "run_eval.sh", job], cwd=root, env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace")
         for line in proc.stdout:
@@ -203,44 +202,35 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     if not shutil.which("uv"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
-    cache = Path(os.environ.get("KVV_CACHE_DIR") or ".kvv").resolve()
-    # perf-eval's venv is active in CI; KVV and Pier must use their own.
+    root = fetch_kvv(ref, Path(os.environ.get("KVV_CACHE_DIR") or ".kvv").resolve())
+
+    # Remove what an earlier job left in the checkout. BEAM resumes from its
+    # output files, so beam_generate starts from no answers; the answers stay
+    # for beam_judge, which parse_workload.py requires after beam_generate.
+    stale = [*root.glob("*-report.*"), root / "logs" / "kimi_retry.log", root / "beam" / "scores.jsonl"]
+    if job == "beam_generate":
+        stale.append(root / "beam" / "answers.jsonl")
+    for p in stale:
+        p.unlink(missing_ok=True)
+    shutil.rmtree(out_dir / "inspect", ignore_errors=True)
+
+    api = base_url.rstrip("/") + "/v1"
+    # perf-eval's venv is active in CI; run_eval.sh must use KVV's own uv venv.
     env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")}
+    env.update({
+        # vLLM is served without --api-key, but run_eval.sh requires one.
+        "KIMI_BASE_URL": api, "KIMI_API_KEY": "EMPTY", "MODEL_NAME": model,
+        "JUDGE_BASE_URL": api, "JUDGE_API_KEY": "EMPTY",
+        # KVV's settings for an open-source server and a K3-series model.
+        "THINK_MODE": "opensource", "ENABLE_THINKING_EFFORT": "true",
+        "INSPECT_LOG_DIR": str(out_dir / "inspect"),
+    })
     log(f"{job}: model={model} kvv={ref}")
+    start = time.monotonic()
+    rc, lines = run_job(root, job, env, out_dir / "run_eval.log")
+    minutes = (time.monotonic() - start) / 60
 
-    if job == "deepswe":
-        # Not a run_eval.sh job: KVV runs DeepSWE on Pier (see run_deepswe.py).
-        import run_deepswe
-        start = time.monotonic()
-        rc, lines, result, problems = run_deepswe.run(model, base_url, out_dir, cache / "deepswe",
-                                                      env, run_job)
-        minutes = (time.monotonic() - start) / 60
-    else:
-        root = fetch_kvv(ref, cache)
-
-        # Remove what an earlier job left in the checkout. BEAM resumes from its
-        # output files, so beam_generate starts from no answers; the answers stay
-        # for beam_judge, which parse_workload.py requires after beam_generate.
-        stale = [*root.glob("*-report.*"), root / "logs" / "kimi_retry.log", root / "beam" / "scores.jsonl"]
-        if job == "beam_generate":
-            stale.append(root / "beam" / "answers.jsonl")
-        for p in stale:
-            p.unlink(missing_ok=True)
-        shutil.rmtree(out_dir / "inspect", ignore_errors=True)
-
-        api = base_url.rstrip("/") + "/v1"
-        env.update({
-            # vLLM is served without --api-key, but run_eval.sh requires one.
-            "KIMI_BASE_URL": api, "KIMI_API_KEY": "EMPTY", "MODEL_NAME": model,
-            "JUDGE_BASE_URL": api, "JUDGE_API_KEY": "EMPTY",
-            # KVV's settings for an open-source server and a K3-series model.
-            "THINK_MODE": "opensource", "ENABLE_THINKING_EFFORT": "true",
-            "INSPECT_LOG_DIR": str(out_dir / "inspect"),
-        })
-        start = time.monotonic()
-        rc, lines = run_job(["bash", "run_eval.sh", job], root, env, out_dir / "run_eval.log")
-        minutes = (time.monotonic() - start) / 60
-        result, problems = collect(job, root, out_dir, lines)
+    result, problems = collect(job, root, out_dir, lines)
     summary = {"job": job, "task": task, "model": model, "kvv_ref": ref, "exit_code": rc,
                "minutes": round(minutes, 1), "problems": problems, **result}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

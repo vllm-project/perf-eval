@@ -60,17 +60,6 @@ def test_emits_server_startup_timeout(tmp_path, capsys):
     assert "WORKLOAD_SERVER_STARTUP_TIMEOUT=7200" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    ("jobs", "port"), [(["verify_parameters"], "''"), (["verify_parameters", "deepswe"], "443")]
-)
-def test_deepswe_fixes_server_port(tmp_path, capsys, jobs, port):
-    """Pier's proxy reaches the server only on 443; other workloads pick a port."""
-    kvv = {"ref": "7b938c38bbd89c2404a9ed5e7cb40da8079206b4", "jobs": jobs}
-    parse_workload.main(str(write_workload(tmp_path, 7200, kvv=kvv)))
-
-    assert f"WORKLOAD_SERVER_PORT={port}\n" in capsys.readouterr().out
-
-
 def test_kvv_judge_is_served_as_kimi_k2_6_with_profile_defaults(tmp_path, capsys):
     """The judge replaces the server: the profile's defaults apply to it, the
     served model's own env does not."""

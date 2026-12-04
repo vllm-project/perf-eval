@@ -1,18 +1,14 @@
 # Kimi-K3.1-Pro on AMD MI355X: Kimi Vendor Verifier (KVV), run_eval.sh's jobs
-# for a K3 model plus DeepSWE. https://github.com/MoonshotAI/Kimi-Vendor-Verifier
+# for a K3 model. https://github.com/MoonshotAI/Kimi-Vendor-Verifier
 # The benchmarks run at effort max only, the one effort KVV's K3.1 Pro table
 # reports; `run_eval.sh all` also runs low and high, left out by choice.
 # BEAM is judged by `kimi-k2.6`, as in KVV: after the other jobs, run.sh stops
 # K3.1 Pro and serves the judge (kvv.judge) in its place, so beam_judge runs
 # last rather than in run_eval.sh's order. It reads only beam_generate's
 # answers, so its inputs are the same.
-# DeepSWE runs on Pier (see lib/run_deepswe.py): it needs a Docker daemon with
-# compose v2 that sees results/ at the same path, and the server on port 443,
-# which the workload then binds (root or CAP_NET_BIND_SERVICE). Only one such
-# workload can run per host.
 # Weekly, not nightly. On one node (ROCm nightly dev897, 2026-11-20/23) the
 # jobs before BEAM took about 2.3 hours and beam_generate about 5; beam_judge
-# and DeepSWE are unmeasured. Server env matches kimi_k3_mi355x.
+# is unmeasured. Server env matches kimi_k3_mi355x.
 name: kimi_k3_1_pro-mi355x-kvv
 gpu: MI355X
 num_gpus: 8
@@ -42,7 +38,7 @@ vllm:
 
 kvv:
   ref: 7b938c38bbd89c2404a9ed5e7cb40da8079206b4
-  # run_eval.sh all's order, then DeepSWE, with beam_judge moved last.
+  # run_eval.sh all's order, with beam_judge moved last.
   jobs:
     - verify_parameters
     - verify_tool_call_json_schema
@@ -53,7 +49,6 @@ kvv:
     - ocrbench_thinking_effort:max
     - MMMU_pro_thinking_effort:max
     - toolcall_thinking_effort:max
-    - deepswe
     - beam_judge
   # Served as kimi-k2.6, the name run_eval.sh's beam_judge asks for. BEAM reads
   # the judge's message content, so the reasoning parser keeps its thinking out.

@@ -24,7 +24,7 @@ def load(name):
     return module
 
 
-run_kvv, run_deepswe, parse_workload = load("run_kvv"), load("run_deepswe"), load("parse_workload")
+run_kvv, parse_workload = load("run_kvv"), load("parse_workload")
 
 
 class CollectTest(unittest.TestCase):
@@ -78,57 +78,6 @@ class CollectTest(unittest.TestCase):
         self.assertTrue((self.out / "scores.jsonl").is_file())
 
 
-class DeepSWEScoreTest(unittest.TestCase):
-    """run_deepswe.score over trials in the layout Pier writes: <job>/<trial>/result.json."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.job = Path(tmp.name)
-
-    def trial(self, task, rewards=None, exception=None, summary=None):
-        d = self.job / f"{task}__abc123"
-        (d / "agent").mkdir(parents=True)
-        (d / "result.json").write_text(json.dumps({
-            "task_name": f"deep-swe/{task}",
-            "verifier_result": {"rewards": rewards} if rewards is not None else None,
-            "exception_info": exception,
-            "agent_execution": {"started_at": "2026-11-30T10:00:00", "finished_at": "2026-11-30T10:42:30"},
-        }))
-        if summary:
-            (d / "agent" / "kimi-summary.json").write_text(json.dumps(summary))
-
-    def test_resolve_rate(self):
-        self.trial("a", {"reward": 1, "f2p_passed": 3, "f2p_total": 3, "p2p_passed": 9, "p2p_total": 9},
-                   summary={"assistant_turns": 40, "tool_calls": 55, "rg_missing_errors": 0})
-        self.trial("b", {"reward": 0, "f2p_passed": 1, "f2p_total": 3, "p2p_passed": 9, "p2p_total": 9})
-        self.trial("c", {"reward": 1})
-        result, problems = run_deepswe.score(self.job, 3)
-        self.assertEqual((result["resolved"], result["tasks_run"]), (2, 3))
-        self.assertAlmostEqual(result["score"], 2 / 3)
-        self.assertAlmostEqual(result["stderr"], (2 / 3 * 1 / 3 / 2) ** 0.5)
-        self.assertEqual(result["tasks"]["a"]["f2p"], "3/3")
-        self.assertEqual(result["tasks"]["a"]["agent_minutes"], 42.5)
-        self.assertEqual(result["tasks"]["a"]["tool_calls"], 55)
-        self.assertEqual(problems, [])
-
-    def test_incomplete(self):
-        self.trial("a", {"reward": 1}, summary={"rg_missing_errors": 2})
-        self.trial("b", exception={"exception_type": "RuntimeError",
-                                   "exception_message": "Docker compose command failed: exit 1"})
-        result, problems = run_deepswe.score(self.job, 113)
-        self.assertEqual((result["resolved"], result["tasks_run"], result["score"]), (1, 2, 0.5))
-        self.assertIn("(infra)", result["no_verifier_result"]["b"])
-        self.assertEqual(problems, ["2/113 tasks ran",
-                                    "1 task(s) have no verifier result and scored as unresolved",
-                                    "2 kimi-code Grep/Glob call(s) failed for want of ripgrep"])
-
-    def test_no_trials(self):
-        result, problems = run_deepswe.score(self.job, 113)
-        self.assertIsNone(result["score"])
-        self.assertEqual(problems, ["0/113 tasks ran"])
-
-
 class WorkloadTest(unittest.TestCase):
     def test_kvv_jobs(self):
         ref = "7b938c38bbd89c2404a9ed5e7cb40da8079206b4"
@@ -136,7 +85,7 @@ class WorkloadTest(unittest.TestCase):
         beam = ["beam_generate", "beam_judge"]
         parse_workload.validate_kvv(
             {"ref": ref, "jobs": ["beam_generate", "verify_k3_features",
-                                  "MMMU_pro_thinking_effort:max", "deepswe", "beam_judge"],
+                                  "MMMU_pro_thinking_effort:max", "beam_judge"],
              "judge": judge}, "w")
         parse_workload.validate_kvv({"ref": ref, "jobs": beam, "judge": {"model": "org/judge"}}, "w")
         for bad in ({"ref": ref, "jobs": ["all"]}, {"ref": ref, "jobs": ["MMMU_pro_thinking_effort"]},
@@ -144,7 +93,7 @@ class WorkloadTest(unittest.TestCase):
                     {"ref": ref, "jobs": ["beam_judge"], "judge": judge},
                     {"ref": ref, "jobs": ["beam_judge", "beam_generate"], "judge": judge},
                     # The judge replaces the server, so nothing may follow it.
-                    {"ref": ref, "jobs": [*beam, "deepswe"], "judge": judge},
+                    {"ref": ref, "jobs": [*beam, "verify_parameters"], "judge": judge},
                     {"ref": ref, "jobs": beam},
                     {"ref": ref, "jobs": ["beam_generate"], "judge": judge},
                     {"ref": ref, "jobs": beam, "judge": {"serve_args": "-tp 8"}},
