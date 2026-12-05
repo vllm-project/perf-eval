@@ -164,12 +164,17 @@ def resolved_image(data, profile):
 
 def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
     hf_home = profile["hf_home"]  # set per profile in lib/gpu_profiles.yaml
+    # Keep in sync with ci-infra's b200_plugin_template and b200-isolated admission.
     return {
         "kubernetes": {
             "podSpec": {
                 "runtimeClassName": "nvidia",
-                "hostNetwork": True,
-                "dnsPolicy": "ClusterFirstWithHostNet",
+                "hostNetwork": False,
+                "automountServiceAccountToken": False,
+                "serviceAccountName": "b200-job",
+                "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+                "nodeSelector": {"vllm.ai/ci-pool": "b200-isolated"},
+                "dnsPolicy": "ClusterFirst",
                 "imagePullSecrets": [
                     {"name": "k8s-ecr-login-renew-docker-secret"},
                 ],
@@ -178,7 +183,9 @@ def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
                         "image": image,
                         "resources": {"limits": {"nvidia.com/gpu": num_gpus}},
                         "securityContext": {
+                            "allowPrivilegeEscalation": False,
                             "capabilities": {
+                                "drop": ["ALL"],
                                 "add": ["IPC_LOCK", "SYS_RESOURCE"],
                             },
                         },
@@ -189,13 +196,18 @@ def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
                         "env": [
                             {"name": "VLLM_USAGE_SOURCE", "value": "ci-test"},
                             {"name": "NCCL_CUMEM_HOST_ENABLE", "value": "0"},
+                            # Isolated B200 pods run with hostNetwork=False, so pin
+                            # NCCL/UCX to the node-local full-PKey IB HCA (mlx5_0).
+                            {"name": "NCCL_IB_HCA", "value": "=mlx5_0"},
+                            {"name": "UCX_NET_DEVICES", "value": "mlx5_0:1,eth0,lo"},
                             {"name": "HF_HOME", "value": hf_home},
                             {
                                 "name": "HF_TOKEN",
                                 "valueFrom": {
                                     "secretKeyRef": {
-                                        "name": "hf-token-secret",
+                                        "name": "hf-readonly-token",
                                         "key": "token",
+                                        "optional": True,
                                     },
                                 },
                             },
@@ -204,10 +216,7 @@ def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
                 ],
                 "volumes": [
                     {"name": "devshm", "emptyDir": {"medium": "Memory"}},
-                    {
-                        "name": "raid",
-                        "hostPath": {"path": "/raid", "type": "DirectoryOrCreate"},
-                    },
+                    {"name": "raid", "emptyDir": {}},
                 ],
             },
         },
