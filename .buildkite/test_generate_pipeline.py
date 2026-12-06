@@ -379,6 +379,26 @@ def test_step_retry_can_be_disabled():
     assert step["retry"] is None
 
 
+def test_kvv_steps():
+    """One kvv step is the workload's step; several are a step each, run with
+    KVV_STEP set, and a beam_judge step downloads beam_generate's answers."""
+    def make(steps):
+        data = {"name": "k", "gpu": "MI355X", "kvv": {"steps": steps}}
+        with build_env():
+            return g.make_steps("workloads/k.yaml", data, g.load_profiles())
+
+    (one,) = make({"all": ["verify_parameters", "beam_generate", "beam_judge"]})
+    assert "key" not in one and "KVV_STEP" not in one.get("env", {})
+    verify, gen, judge = make({"verify": ["verify_parameters"], "gen": ["beam_generate"],
+                               "judge": ["beam_judge"]})
+    assert [(s["key"], s["env"]["KVV_STEP"]) for s in (verify, gen, judge)] == [
+        ("k-verify", "verify"), ("k-gen", "gen"), ("k-judge", "judge")]
+    assert "depends_on" not in gen and gen["commands"] == verify["commands"]
+    assert judge["depends_on"] == [{"step": "k-gen", "allow_failure": True}]
+    assert judge["commands"] == [*gen["commands"][:-1],
+                                 g.BEAM_ANSWERS_DOWNLOAD.format(key="k-gen"), gen["commands"][-1]]
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

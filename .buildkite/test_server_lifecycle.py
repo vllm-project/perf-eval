@@ -5,8 +5,10 @@ import hashlib
 import http.server
 import json
 import os
+import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -93,6 +95,56 @@ def test_stop_process_is_bounded_when_term_is_ignored():
     )
     assert result.returncode == 0, result.stderr
     assert time.monotonic() - started < 3
+
+
+def test_native_log_streamer_releases_stdout_after_stop_server():
+    # run.sh's output is always read through a pipe (Buildkite, `| tee`); a
+    # streamer that outlives stop_server keeps that pipe open after exit.
+    with tempfile.TemporaryDirectory() as tmp:
+        fake = os.path.join(tmp, "vllm")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho fake vllm up\nexec sleep 30\n")
+        os.chmod(fake, 0o755)
+        proc = subprocess.Popen(
+            ["bash", "-c", f"source {SERVER_SH!r}; "
+             "start_server perf-eval-test-streamer 1 none org/model '' '' native; "
+             "sleep 1; stop_server perf-eval-test-streamer"],
+            env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"},
+            stdout=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            out, _ = proc.communicate(timeout=5)
+        finally:
+            # On failure tail and sed are still alive in the session's group.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    assert proc.returncode == 0
+    assert "[vllm] fake vllm up" in out
+
+
+def test_stop_server_stops_what_the_native_server_leaves_running():
+    # vLLM's engine core and workers hold the GPUs; if they outlive the API
+    # server, the next server on the GPUs (the KVV judge) can't start.
+    with tempfile.TemporaryDirectory() as tmp:
+        child_file = os.path.join(tmp, "child")
+        result = run_bash(
+            f"bash -c 'sleep 30 & echo $! > {child_file}; wait' >/dev/null 2>&1 & "
+            "VLLM_SERVER_PID=$!; sleep 0.5; stop_server perf-eval-test-tree",
+        )
+        with open(child_file) as f:
+            child = f.read().strip()
+    try:
+        # A killed child a non-reaping PID 1 hasn't collected is still listed.
+        with open(f"/proc/{child}/stat") as f:
+            alive = f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        alive = False
+    if alive:
+        os.kill(int(child), signal.SIGKILL)
+    assert result.returncode == 0, result.stderr
+    assert not alive
 
 
 def test_readiness_fails_promptly_for_stopped_or_removed_docker_container():
