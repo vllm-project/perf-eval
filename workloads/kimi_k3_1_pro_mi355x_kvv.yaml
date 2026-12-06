@@ -7,7 +7,8 @@
 # 2026-11-20/23), not counting server startup: the verify jobs took 29 minutes,
 # ocrbench 9, MMMU_pro 76, toolcall 26, and beam_generate answered 466 of its
 # 700 questions at 2.4 a minute, about 5 hours for all. beam_judge is unmeasured.
-# Server env matches kimi_k3_mi355x.
+# Served as kimi_k3_1_pro_mi355x, the recipe default (pulled 2026-11-13):
+# https://recipes.vllm.ai/moonshotai/Kimi-K3.1-Pro?hardware=mi355x
 name: kimi_k3_1_pro-mi355x-kvv
 gpu: MI355X
 num_gpus: 8
@@ -24,16 +25,15 @@ vllm:
   model: moonshotai/Kimi-K3.1-Pro
   env:
     VLLM_ROCM_USE_AITER: 1
-    VLLM_USE_BREAKABLE_CUDAGRAPH: 0
+    SAFETENSORS_FAST_GPU: 1
     VLLM_ROCM_USE_AITER_MOE_SITUV2: 1
+    VLLM_USE_BREAKABLE_CUDAGRAPH: 1
   serve_args: >-
     --tensor-parallel-size 8
     --trust-remote-code
-    --gpu-memory-utilization 0.88
-    --max-model-len 1048576
+    --enable-auto-tool-choice
     --tool-call-parser kimi_k3
     --reasoning-parser kimi_k3
-    --enable-auto-tool-choice
 
 kvv:
   ref: 7b938c38bbd89c2404a9ed5e7cb40da8079206b4
