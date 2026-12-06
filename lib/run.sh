@@ -140,8 +140,6 @@ done <<< "$WORKLOAD_BFCL_TSV"
 # parse_workload.py keeps beam_judge the last job.
 start_kvv_judge() {
   echo "--- :scales: serving the BEAM judge ${WORKLOAD_KVV_JUDGE_MODEL}"
-  nsys_finalize "$CONTAINER"
-  NSYS_REPORT=""
   stop_server "$CONTAINER"
   # A native server's env was exported into this shell; the judge gets the
   # profile's env and its own, not the served model's.
