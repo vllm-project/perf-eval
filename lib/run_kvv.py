@@ -164,6 +164,7 @@ def beam_judge_result(answers: list[dict], scores: list[dict],
         "score": mean,
         "stderr": math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1) / n) if n > 1 else 0.0,
         "judged": n, "answers": len(answers),
+        "failed_requests": sum(1 for a in answers if a.get("error")),
         "per_type": {qt: sum(v) / len(v) for qt, v in sorted(per_type.items())},
         "judge_calls_gave_up": sum(1 for line in lines if JUDGE_GAVE_UP.search(line)),
     }
@@ -233,8 +234,9 @@ def main() -> None:
     rc, lines = run_job(root, job, env, out_dir / "run_eval.log")
     minutes = (time.monotonic() - start) / 60
     # beam_judge judges these answers. As in run_eval.sh all, which stops at a
-    # failed job, only if beam_generate succeeded; errored questions are
-    # answers that score 0, not a failure.
+    # failed job, only if run_eval.sh exited 0: then every question has a row,
+    # and failed requests are rows that score 0. After a crash or kill the
+    # rows are partial, and their mean would not be the BEAM score.
     if job == "beam_generate" and rc == 0 and answers.is_file():
         shutil.copy2(answers, out_dir)
 
@@ -245,6 +247,9 @@ def main() -> None:
 
     score = result.get("score")
     status = "; ".join(([f"exit {rc}"] if rc else []) + problems) or "ok"
+    if result.get("failed_requests"):
+        # KVV scores them as wrong answers, so the score is not the model's alone.
+        status += f"; {result['failed_requests']} of {result['answers']} answers are failed requests, scored 0"
     table = out_dir.parent / "kvv-summary.md"
     if not table.exists():
         table.write_text("| job | score | time | status |\n|---|---|---|---|\n")

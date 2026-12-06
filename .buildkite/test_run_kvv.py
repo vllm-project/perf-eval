@@ -76,7 +76,7 @@ class CollectTest(unittest.TestCase):
             json.dumps({**r, "score": s}) + "\n" for r, s in zip(rows, [1.0, 0.5, 0.0])))
         lines = ["  judge attempt 8 failed: timeout"]
         result, problems = run_kvv.collect("beam_judge", self.root, self.out, lines)
-        self.assertEqual(result["score"], 0.5)
+        self.assertEqual((result["score"], result["failed_requests"]), (0.5, 1))
         self.assertEqual(result["per_type"], {"abstention": 0.75, "summarization": 0.0})
         self.assertEqual(problems, ["1 judge call(s) gave up and scored 0"])
         self.assertTrue((self.out / "scores.jsonl").is_file())

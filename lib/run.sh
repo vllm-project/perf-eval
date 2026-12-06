@@ -162,7 +162,7 @@ kvv_failed=()
 for job in $WORKLOAD_KVV_JOBS; do
   echo "--- :white_check_mark: kvv ${job}"
   dir="${RESULTS_DIR}/kvv-${job//:/-}" task="kvv_${job//[-:]/_}"
-  # run_kvv.py saves beam_generate's answers only if it succeeded.
+  # run_kvv.py saves beam_generate's answers only if run_eval.sh exited 0.
   if [[ "$job" == beam_judge && ! -f "${RESULTS_DIR}/kvv-beam_generate/answers.jsonl" ]]; then
     echo "kvv beam_judge: beam_generate failed or did not run; not judging" >&2
     kvv_failed+=("$job")
