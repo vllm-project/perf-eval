@@ -6,8 +6,8 @@ KVV (https://github.com/MoonshotAI/Kimi-Vendor-Verifier) is cloned at <ref>
 into $KVV_CACHE_DIR (default .kvv/), with its git-lfs files fetched over
 HTTPS so the image needs no git-lfs, and the job runs through KVV's own
 `run_eval.sh <job>`. For beam_judge, run.sh serves the judge `kimi-k2.6` at
-<base_url>, and the answers are those beam_generate left in the checkout or,
-from another step, the file $KVV_BEAM_ANSWERS.
+<base_url>, and the answers are those beam_generate saved in
+<out_dir>/../kvv-beam_generate/, in this run or (downloaded) another step.
 
 <out_dir> gets the job's log and reports, a summary.json and, for scored
 jobs, an lm_eval-format results_<ts>.json for ingest.py. A row is appended to
@@ -178,8 +178,7 @@ def beam_judge_result(answers: list[dict], scores: list[dict],
 def collect(job: str, root: Path, out_dir: Path, lines: list[str]) -> tuple[dict, list[str]]:
     """Copy the job's outputs to out_dir; return its result and why it is incomplete."""
     for p in [*root.glob("*-report.*"), root / "logs" / "kimi_retry.log",
-              *([root / "beam" / "answers.jsonl", root / "beam" / "scores.jsonl"]
-                if job.startswith("beam_") else [])]:
+              *([root / "beam" / "scores.jsonl"] if job == "beam_judge" else [])]:
         if p.is_file():
             shutil.copy2(p, out_dir)
     if job.startswith("verify_"):
@@ -205,22 +204,18 @@ def main() -> None:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
     root = fetch_kvv(ref, Path(os.environ.get("KVV_CACHE_DIR") or ".kvv").resolve())
 
-    # Remove what an earlier job left in the checkout. BEAM resumes from its
-    # output files, so beam_generate starts from no answers; the answers stay
-    # for beam_judge, which parse_workload.py requires after beam_generate
-    # unless they come from another step.
+    # Remove what an earlier job or run left. BEAM resumes from its output
+    # files, so beam_generate starts from no answers.
     answers = root / "beam" / "answers.jsonl"
-    stale = [*root.glob("*-report.*"), root / "logs" / "kimi_retry.log", root / "beam" / "scores.jsonl"]
-    if job == "beam_generate":
-        stale.append(answers)
-    for p in stale:
+    saved = out_dir.parent / "kvv-beam_generate" / "answers.jsonl"
+    for p in [*root.glob("*-report.*"), root / "logs" / "kimi_retry.log", answers,
+              root / "beam" / "scores.jsonl", *([saved] if job == "beam_generate" else [])]:
         p.unlink(missing_ok=True)
     shutil.rmtree(out_dir / "inspect", ignore_errors=True)
-    given = os.environ.get("KVV_BEAM_ANSWERS") if job == "beam_judge" else None
-    if given:
-        if not Path(given).is_file():
-            sys.exit(f"[kvv] beam_judge: no beam_generate answers at {given}")
-        shutil.copy2(given, answers)
+    if job == "beam_judge":
+        if not saved.is_file():
+            sys.exit(f"[kvv] beam_judge: no answers at {saved}; beam_generate failed or did not run")
+        shutil.copy2(saved, answers)
 
     api = base_url.rstrip("/") + "/v1"
     # perf-eval's venv is active in CI; run_eval.sh must use KVV's own uv venv.
@@ -237,6 +232,11 @@ def main() -> None:
     start = time.monotonic()
     rc, lines = run_job(root, job, env, out_dir / "run_eval.log")
     minutes = (time.monotonic() - start) / 60
+    # beam_judge judges these answers. As in run_eval.sh all, which stops at a
+    # failed job, only if beam_generate succeeded; errored questions are
+    # answers that score 0, not a failure.
+    if job == "beam_generate" and rc == 0 and answers.is_file():
+        shutil.copy2(answers, out_dir)
 
     result, problems = collect(job, root, out_dir, lines)
     summary = {"job": job, "task": task, "model": model, "kvv_ref": ref, "exit_code": rc,

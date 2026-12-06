@@ -395,9 +395,9 @@ def make_steps(path, data, profiles):
         s.update(label=f"{s['label']}: {name}", key=f"{stem}-{name}")
         s["env"] = {**s.get("env", {}), "KVV_STEP": name}
         if jobs == ["beam_judge"]:
-            # beam_judge scores the answers beam_generate's step saved. As
-            # within one step, it runs even if that step failed, and judges
-            # whatever answers it saved.
+            # beam_judge scores the answers beam_generate's step saved, which
+            # it saves only if beam_generate succeeded. That step also fails
+            # on errored questions, which score 0 but are still judged.
             if gen is None:
                 sys.exit(f"{path}: kvv job beam_judge has no beam_generate step")
             s["depends_on"] = [{"step": f"{stem}-{gen}", "allow_failure": True}]

@@ -47,9 +47,7 @@ trap 'nsys_finalize "$CONTAINER"; stop_server "$CONTAINER"' EXIT
 
 # A kvv step of only beam_judge serves only its judge, and scores the answers
 # an earlier step's beam_generate saved (generate_pipeline.py downloads them).
-if [[ "$WORKLOAD_KVV_JOBS" == beam_judge ]]; then
-  export KVV_BEAM_ANSWERS="${RESULTS_DIR}/kvv-beam_generate/answers.jsonl"
-else
+if [[ "$WORKLOAD_KVV_JOBS" != beam_judge ]]; then
   start_server "$CONTAINER" "$PORT" "$WORKLOAD_IMAGE" "$WORKLOAD_MODEL" \
                "$WORKLOAD_SERVE_ARGS" "$WORKLOAD_ENV" "$WORKLOAD_SERVER_RUNTIME"
   wait_healthy "$PORT" "$WORKLOAD_SERVER_STARTUP_TIMEOUT" "$WORKLOAD_MODEL"
@@ -164,6 +162,12 @@ kvv_failed=()
 for job in $WORKLOAD_KVV_JOBS; do
   echo "--- :white_check_mark: kvv ${job}"
   dir="${RESULTS_DIR}/kvv-${job//:/-}" task="kvv_${job//[-:]/_}"
+  # run_kvv.py saves beam_generate's answers only if it succeeded.
+  if [[ "$job" == beam_judge && ! -f "${RESULTS_DIR}/kvv-beam_generate/answers.jsonl" ]]; then
+    echo "kvv beam_judge: beam_generate failed or did not run; not judging" >&2
+    kvv_failed+=("$job")
+    continue
+  fi
   if [[ "$job" == beam_judge ]] && ! start_kvv_judge; then
     kvv_failed+=("$job")
     continue
