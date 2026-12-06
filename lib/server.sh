@@ -190,26 +190,26 @@ stop_process() {
   wait "$pid" 2>/dev/null || true
 }
 
-# Every process below $1, read from /proc so it needs nothing but python3.
+# Every process below $1, from the parent each /proc/<pid>/stat names.
 descendant_pids() {
-  python3 - "$1" <<'PY'
-import os
-import sys
-
-children = {}
-for pid in filter(str.isdigit, os.listdir("/proc")):
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-    except (OSError, IndexError, ValueError):
-        continue
-    children.setdefault(ppid, []).append(pid)
-todo = [sys.argv[1]]
-while todo:
-    for child in children.get(int(todo.pop()), []):
-        print(child)
-        todo.append(child)
-PY
+  local f s pid todo=("$1")
+  local -A kids=()
+  for f in /proc/[0-9]*/stat; do
+    # read stops at EOF, failing, as stat holds no NUL; a gone process reads "".
+    s=
+    read -rd '' s 2>/dev/null <"$f" || [[ -n "$s" ]] || continue
+    # "pid (comm) state ppid ...", where comm may hold spaces, parens and newlines.
+    pid=${s%% *} s=${s##*) } s=${s#* }
+    kids[${s%% *}]+=" $pid"
+  done
+  while ((${#todo[@]})); do
+    pid=${todo[-1]}
+    unset 'todo[-1]'
+    for f in ${kids[$pid]-}; do
+      echo "$f"
+      todo+=("$f")
+    done
+  done
 }
 
 stop_server() {
