@@ -139,7 +139,7 @@ def beam_generate_result(answers: list[dict], lines: list[str]) -> tuple[dict, l
               "errors": sum(1 for a in answers if a.get("error"))}
     problems = []
     if result["errors"]:
-        problems.append(f"{result['errors']} question(s) failed and scored as empty answers")
+        problems.append(f"{result['errors']} request(s) failed all retries")
     if result["answers"] != result["questions"]:
         problems.append(f"{result['answers']}/{result['questions']} questions answered")
     return result, problems
@@ -248,7 +248,7 @@ def main() -> None:
     score = result.get("score")
     status = "; ".join(([f"exit {rc}"] if rc else []) + problems) or "ok"
     if result.get("failed_requests"):
-        # KVV scores them as wrong answers, so the score is not the model's alone.
+        # KVV scores them 0, so the score is not the model's alone.
         status += f"; {result['failed_requests']} of {result['answers']} answers are failed requests, scored 0"
     table = out_dir.parent / "kvv-summary.md"
     if not table.exists():

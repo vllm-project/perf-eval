@@ -397,7 +397,7 @@ def make_steps(path, data, profiles):
         if jobs == ["beam_judge"]:
             # beam_judge scores the answers beam_generate's step saved, which
             # it saves only if run_eval.sh exited 0. That step also fails on
-            # failed requests, which score 0 but are still judged.
+            # failed requests, which beam_judge scores 0.
             if gen is None:
                 sys.exit(f"{path}: kvv job beam_judge has no beam_generate step")
             s["depends_on"] = [{"step": f"{stem}-{gen}", "allow_failure": True}]

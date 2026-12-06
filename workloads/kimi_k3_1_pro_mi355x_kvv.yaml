@@ -35,7 +35,7 @@ vllm:
     --reasoning-parser kimi_k3
 
 kvv:
-  ref: 7b938c38bbd89c2404a9ed5e7cb40da8079206b4
+  ref: 2919593206c7370dfa71463f274795527bd7ca48
   # run_eval.sh all's order, with BEAM last: its judge replaces the server.
   steps:
     verify: [verify_parameters, verify_tool_call_json_schema, verify_toolcall_result_reject,
