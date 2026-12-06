@@ -4,7 +4,7 @@
 # reports; `run_eval.sh all` also runs low and high, left out by choice.
 # Weekly, not nightly. Each kvv step is its own CI step, so that each fits a CI
 # pod's 6-hour deadline.
-# Recipe default (pulled 2026-12-06):
+# Recipe default (pulled 2026-12-06) with its Strict tool calls option:
 # https://recipes.vllm.ai/moonshotai/Kimi-K3.1-Pro?hardware=mi355x
 name: kimi_k3_1_pro-mi355x-kvv
 gpu: MI355X
@@ -32,6 +32,7 @@ vllm:
     --override-generation-config {"temperature":1.0,"top_p":0.95}
     --enable-auto-tool-choice
     --tool-call-parser kimi_k3
+    --tool-strict-level parameter
     --reasoning-parser kimi_k3
 
 kvv:
