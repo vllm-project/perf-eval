@@ -346,34 +346,24 @@ def test_step_retry_can_be_disabled():
     assert step["retry"] is None
 
 
-def _kvv_steps(steps):
-    data = {"name": "k", "gpu": "MI355X", "kvv": {"steps": steps}}
-    with build_env():
-        return g.make_steps("workloads/k.yaml", data, g.load_profiles())
+def test_kvv_steps():
+    """One kvv step is the workload's step; several are a step each, run with
+    KVV_STEP set, and a beam_judge step downloads beam_generate's answers."""
+    def make(steps):
+        data = {"name": "k", "gpu": "MI355X", "kvv": {"steps": steps}}
+        with build_env():
+            return g.make_steps("workloads/k.yaml", data, g.load_profiles())
 
-
-def test_one_kvv_step_is_the_workload_step():
-    (step,) = _kvv_steps({"all": ["verify_parameters", "beam_generate", "beam_judge"]})
-    assert "key" not in step and "KVV_STEP" not in step.get("env", {})
-
-
-def test_kvv_steps_and_beam_judge_downloads_the_answers():
-    """Each kvv step is a CI step that runs with KVV_STEP set to its name. A
-    beam_judge step runs after beam_generate's, even a failed one, and
-    downloads its answers before running."""
-    steps = _kvv_steps({"verify": ["verify_parameters"], "generate": ["beam_generate"],
-                        "judge": ["beam_judge"]})
-    assert [s["key"] for s in steps] == ["k-verify", "k-generate", "k-judge"]
-    assert [s["env"]["KVV_STEP"] for s in steps] == ["verify", "generate", "judge"]
-    assert steps[1]["label"].endswith(": generate")
-    run = g.RUN_TEMPLATE.format(path="workloads/k.yaml")
-    for s in steps[:2]:
-        assert "depends_on" not in s
-        assert not any("artifact download" in c for c in s["commands"])
-        assert s["commands"][-1] == run
-    judge = steps[2]
-    assert judge["depends_on"] == [{"step": "k-generate", "allow_failure": True}]
-    assert judge["commands"][-2:] == [g.BEAM_ANSWERS_DOWNLOAD.format(key="k-generate"), run]
+    (one,) = make({"all": ["verify_parameters", "beam_generate", "beam_judge"]})
+    assert "key" not in one and "KVV_STEP" not in one.get("env", {})
+    verify, gen, judge = make({"verify": ["verify_parameters"], "gen": ["beam_generate"],
+                               "judge": ["beam_judge"]})
+    assert [(s["key"], s["env"]["KVV_STEP"]) for s in (verify, gen, judge)] == [
+        ("k-verify", "verify"), ("k-gen", "gen"), ("k-judge", "judge")]
+    assert "depends_on" not in gen and gen["commands"] == verify["commands"]
+    assert judge["depends_on"] == [{"step": "k-gen", "allow_failure": True}]
+    assert judge["commands"] == [*gen["commands"][:-1],
+                                 g.BEAM_ANSWERS_DOWNLOAD.format(key="k-gen"), gen["commands"][-1]]
 
 
 def main():

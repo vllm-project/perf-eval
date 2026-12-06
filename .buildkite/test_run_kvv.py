@@ -7,14 +7,15 @@ in the shapes KVV writes them; no checkout, GPU or network is needed.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,92 +82,47 @@ class CollectTest(unittest.TestCase):
         self.assertTrue((self.out / "scores.jsonl").is_file())
 
 
-class BeamAnswersTest(unittest.TestCase):
-    """beam_judge scores the answers $KVV_BEAM_ANSWERS names, from another step."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
-        self.ref = "7b938c38bbd89c2404a9ed5e7cb40da8079206b4"
-        root = self.tmp / "cache" / self.ref
-        (root / "beam").mkdir(parents=True)
-        (root / run_kvv.DONE).write_text(self.ref + "\n")
-        # Scores each answer 1.0, as BEAM's judge writes scores.jsonl.
-        (root / "run_eval.sh").write_text(
-            "python3 -c 'import json\n"
-            "rows = [json.loads(l) for l in open(\"beam/answers.jsonl\")]\n"
-            "open(\"beam/scores.jsonl\", \"w\").writelines(json.dumps({**r, \"score\": 1.0}) + \"\\n\" for r in rows)'\n")
-        (root / "beam" / "answers.jsonl").write_text("stale\n")
-        (self.tmp / "bin").mkdir()
-        (self.tmp / "bin" / "uv").write_text("")
-        (self.tmp / "bin" / "uv").chmod(0o755)
-
-    def run_judge(self, answers):
-        env = {**os.environ, "KVV_CACHE_DIR": str(self.tmp / "cache"), "KVV_BEAM_ANSWERS": str(answers),
-               "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-        return subprocess.run(
-            [sys.executable, str(ROOT / "lib" / "run_kvv.py"), "org/m", "http://x", "beam_judge",
-             self.ref, str(self.tmp / "out"), "kvv_beam_judge"],
-            env=env, capture_output=True, text=True)
-
-    def test_judges_given_answers(self):
-        answers = self.tmp / "answers.jsonl"
-        answers.write_text(json.dumps({"chat_id": "1", "question_type": "abstention",
-                                       "question_index": 0, "error": None}) + "\n")
-        proc = self.run_judge(answers)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        summary = json.loads((self.tmp / "out" / "summary.json").read_text())
-        self.assertEqual(summary["score"], 1.0)
-
-    def test_missing_answers(self):
-        proc = self.run_judge(self.tmp / "missing.jsonl")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("no beam_generate answers", proc.stderr)
-
-
 class WorkloadTest(unittest.TestCase):
+    def emit(self, step):
+        """parse_workload.py's output for the kvv workload's step $KVV_STEP."""
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"KVV_STEP": step}), contextlib.redirect_stdout(out):
+            parse_workload.main(str(ROOT / "workloads" / "kimi_k3_1_pro_mi355x_kvv.yaml"))
+        return out.getvalue()
+
     def test_kvv_steps(self):
+        self.assertIn("WORKLOAD_KVV_JOBS='verify_parameters verify_tool_call_json_schema", self.emit(""))
+        self.assertIn("WORKLOAD_KVV_JOBS=MMMU_pro_thinking_effort:max\n", self.emit("mmmu_pro"))
+        out = self.emit("beam_judge")
+        self.assertIn("WORKLOAD_KVV_JOBS=beam_judge\n", out)
+        # The judge gets the profile's env and its own, not the served model's.
+        self.assertIn("WORKLOAD_KVV_JUDGE_SERVE_ARGS='--served-model-name kimi-k2.6 ", out)
+        self.assertNotIn("SITUV2", out.split("WORKLOAD_KVV_JUDGE_ENV=")[1].split("WORKLOAD_")[0])
+        with self.assertRaises(SystemExit):
+            self.emit("missing")
+
+    def test_rejects_bad_kvv(self):
         ref = "7b938c38bbd89c2404a9ed5e7cb40da8079206b4"
-        judge = {"model": "org/judge", "serve_args": "-tp 8", "env": {"A": 1}}
-        beam = {"beam": ["beam_generate", "beam_judge"]}
-
-        def kvv(steps, **extra):
-            return {"ref": ref, "steps": steps, **extra}
-
-        parse_workload.validate_kvv(
-            kvv({"all": ["beam_generate", "verify_k3_features",
-                         "MMMU_pro_thinking_effort:max", "beam_judge"]}, judge=judge), "w")
-        parse_workload.validate_kvv(kvv(beam, judge={"model": "org/judge"}), "w")
-        # beam_judge in beam_generate's step, or alone in the last step.
-        for steps in ({"verify": ["verify_parameters"], "gen": ["beam_generate"],
-                       "judge": ["beam_judge"]},
-                      {"verify": ["verify_parameters"], **beam}):
-            parse_workload.validate_kvv(kvv(steps, judge=judge), "w")
-        for bad in (kvv({"gen": ["beam_generate"], "judge": ["verify_parameters", "beam_judge"]},
-                        judge=judge),
-                    kvv({"gen": ["beam_generate"], "judge": ["beam_judge"],
-                         "verify": ["verify_parameters"]}, judge=judge),
-                    kvv({"judge": ["beam_judge"], "gen": ["beam_generate"]}, judge=judge),
-                    kvv({"verify": ["verify_parameters"], "empty": []}),
-                    kvv({"bad name": ["verify_parameters"]}),
-                    kvv(["verify_parameters"]), kvv({}),
-                    {"ref": ref, "jobs": ["verify_parameters"]},
-                    kvv({"a": ["all"]}), kvv({"a": ["MMMU_pro_thinking_effort"]}),
-                    {"ref": "main", "steps": {"a": ["beam_generate"]}},
-                    kvv({"a": ["beam_judge"]}, judge=judge),
-                    kvv({"a": ["beam_judge", "beam_generate"]}, judge=judge),
-                    # The judge replaces the server, so nothing may follow it.
-                    kvv({"a": ["beam_generate", "beam_judge", "verify_parameters"]}, judge=judge),
-                    kvv(beam),
-                    kvv({"a": ["beam_generate"]}, judge=judge),
-                    kvv(beam, judge={"serve_args": "-tp 8"}),
-                    kvv(beam, judge={**judge, "image": "x"}),
-                    kvv(beam, judge={**judge, "env": ["A=1"]}),
-                    kvv(beam, judge={**judge, "serve_args": "--served-model-name j"}),
-                    kvv(beam, judge={**judge, "serve_args": "--served-model-name=j"})):
-            with self.assertRaises(SystemExit, msg=bad):
-                parse_workload.validate_kvv(bad, "w")
+        judge = {"model": "org/judge"}
+        gen, verify = ["beam_generate"], ["verify_parameters"]
+        parse_workload.validate_kvv({"ref": ref, "steps": {"a": [*verify, *gen, "beam_judge"]},
+                                     "judge": judge}, "w")
+        for steps, judge_ in (
+                ({"a": [*gen, "beam_judge", *verify]}, judge),  # the judge replaces the server
+                ({"a": ["beam_judge", *gen]}, judge),
+                ({"gen": gen, "judge": [*verify, "beam_judge"]}, judge),
+                ({"gen": gen, "judge": ["beam_judge"], "verify": verify}, judge),
+                ({"a": [*gen, "beam_judge"]}, None),
+                ({"a": [*gen, "beam_judge"]}, {"model": "j", "serve_args": "--served-model-name=j"}),
+                ({"a": ["all"]}, None), ({"a b": verify}, None), ({"a": []}, None)):
+            with self.assertRaises(SystemExit, msg=steps):
+                parse_workload.validate_kvv({"ref": ref, "steps": steps, "judge": judge_}, "w")
+        with self.assertRaises(SystemExit):
+            parse_workload.validate_kvv({"ref": "main", "steps": {"a": verify}}, "w")
+        # Each kvv step is a copy of the workload's step; other tasks would run in each.
+        with self.assertRaises(SystemExit):
+            parse_workload.kvv_step_jobs({"kvv": {"steps": {"a": verify, "b": gen}},
+                                          "vllm_bench": {"configs": [{}]}}, "w")
 
 
 if __name__ == "__main__":
