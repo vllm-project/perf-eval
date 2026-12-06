@@ -3,10 +3,7 @@
 # The benchmarks run at effort max only, the one effort KVV's K3.1 Pro table
 # reports; `run_eval.sh all` also runs low and high, left out by choice.
 # Weekly, not nightly. Each kvv step is its own CI step, so that each fits a CI
-# pod's 6-hour deadline. Outside CI, on one node (ROCm nightly dev897,
-# 2026-11-20/23), not counting server startup: the verify jobs took 29 minutes,
-# ocrbench 9, MMMU_pro 76, toolcall 26, and beam_generate answered 466 of its
-# 700 questions at 2.4 a minute, about 5 hours for all. beam_judge is unmeasured.
+# pod's 6-hour deadline.
 # Served as kimi_k3_1_pro_mi355x, the recipe default (pulled 2026-11-13):
 # https://recipes.vllm.ai/moonshotai/Kimi-K3.1-Pro?hardware=mi355x
 name: kimi_k3_1_pro-mi355x-kvv
