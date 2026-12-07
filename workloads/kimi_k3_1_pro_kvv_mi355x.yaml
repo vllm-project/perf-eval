@@ -6,7 +6,7 @@
 # pod's 6-hour deadline.
 # Recipe default (pulled 2026-12-06) with its Strict tool calls option:
 # https://recipes.vllm.ai/moonshotai/Kimi-K3.1-Pro?hardware=mi355x
-name: kimi_k3_1_pro-mi355x-kvv
+name: kimi_k3_1_pro_kvv-mi355x
 gpu: MI355X
 num_gpus: 8
 nightly: false

@@ -112,7 +112,7 @@ class WorkloadTest(unittest.TestCase):
         """parse_workload.py's output for the kvv workload's step $KVV_STEP."""
         out = io.StringIO()
         with mock.patch.dict(os.environ, {"KVV_STEP": step}), contextlib.redirect_stdout(out):
-            parse_workload.main(str(ROOT / "workloads" / "kimi_k3_1_pro_mi355x_kvv.yaml"))
+            parse_workload.main(str(ROOT / "workloads" / "kimi_k3_1_pro_kvv_mi355x.yaml"))
         return out.getvalue()
 
     def test_kvv_steps(self):
