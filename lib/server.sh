@@ -5,7 +5,7 @@
 #   pick_server_port
 #   start_server <container> <port> <image> <model> <serve_args> <env> [runtime]
 #   wait_healthy <port> [timeout_s=3600] [expected_model]
-#   stop_server  <container>
+#   stop_server  <container>    (a native server's whole process tree)
 #
 # `env` is a newline-separated list of KEY=VALUE pairs. For Docker runtime,
 # each value is injected into the container with -e. As a special case, HF_HOME
@@ -18,7 +18,8 @@
 #
 # After start_server, vLLM logs are streamed to stdout (prefixed with `[vllm]`)
 # so build output reflects server startup progress in real time. The streamer's
-# PID is held in $VLLM_LOGS_PID; stop_server kills it.
+# PID is held in $VLLM_LOGS_PID; stop_server kills it. The native streamer also
+# ends by itself when the server process exits.
 
 SERVER_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -69,7 +70,9 @@ start_server() {
     "${launcher[@]}" "$model" --port "$port" $serve_args >"$log_file" 2>&1 &
     VLLM_SERVER_PID=$!
     echo "--- :memo: streaming vllm logs"
-    ( tail -f "$log_file" 2>/dev/null | stdbuf -oL -eL sed 's/^/[vllm] /' ) &
+    # --pid: tail, and so sed, exit with the server; otherwise sed holds
+    # run.sh's stdout open after it exits.
+    ( tail -f --pid="$VLLM_SERVER_PID" "$log_file" 2>/dev/null | stdbuf -oL -eL sed 's/^/[vllm] /' ) &
     VLLM_LOGS_PID=$!
     return
   fi
@@ -187,11 +190,18 @@ stop_process() {
 }
 
 stop_server() {
-  local container=$1
+  local container=$1 pid tree=()
+  # A native server's engine core and workers hold the GPUs and can outlive
+  # it; the next server (the KVV judge) needs them gone. List them, give vLLM
+  # 30s for its own shutdown, then stop what is left.
+  [[ -n "${VLLM_SERVER_PID:-}" ]] &&
+    mapfile -t tree < <(python3 "$SERVER_SH_DIR/descendant_pids.py" "$VLLM_SERVER_PID")
   # Stop the server/container before its log follower. If the follower's
   # pipeline does not propagate TERM, stop_process escalates after a bounded
   # wait instead of hanging the job until Buildkite's timeout.
-  stop_process "${VLLM_SERVER_PID:-}"
+  stop_process "${VLLM_SERVER_PID:-}" 30
+  kill "${tree[@]}" 2>/dev/null || true
+  for pid in "${tree[@]}"; do stop_process "$pid"; done
   docker rm -f "$container" >/dev/null 2>&1 || true
   stop_process "${VLLM_LOGS_PID:-}"
 }
