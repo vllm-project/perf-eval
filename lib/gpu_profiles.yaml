@@ -30,6 +30,9 @@ MI300X:
   # Added to each workload's serve args unless the workload sets the option.
   default_serve_args:
     --load-format: fastsafetensors
+    # Log the variant (constexprs, signature) of every kernel JIT-compiled
+    # after warmup, so first-request compile stalls can be traced and fixed.
+    --jit-monitor-verbose: true
   env:
     # OMP_NUM_THREADS=1 workaround after weight loading regression from https://github.com/vllm-project/vllm/pull/49919
     OMP_NUM_THREADS: 1
@@ -48,6 +51,7 @@ MI355X:
   # Added to each workload's serve args unless the workload sets the option.
   default_serve_args:
     --load-format: fastsafetensors
+    --jit-monitor-verbose: true
   env:
     # OMP_NUM_THREADS=1 workaround after weight loading regression from https://github.com/vllm-project/vllm/pull/49919
     OMP_NUM_THREADS: 1
