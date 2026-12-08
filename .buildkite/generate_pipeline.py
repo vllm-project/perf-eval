@@ -23,9 +23,13 @@ Override env vars are propagated to each step:
 Workloads can also set ``bench_only: true`` to apply BENCH_ONLY to that step
 without forcing the whole build to skip lm_eval.
 
+A workload with several ``kvv.steps`` gets a step for each, running its KVV
+jobs (see make_steps).
+
 Writes pipeline YAML to stdout for ``buildkite-agent pipeline upload``.
 """
 
+import copy
 import glob
 import os
 import re
@@ -59,6 +63,12 @@ RUN_TEMPLATE = (
     " && export INGEST_BEARER_TOKEN"
     ' && export HF_HOME="$(pwd)/.hf-cache" PATH="$(pwd)/.venv/bin:$HOME/.local/bin:$PATH"'
     " && ./lib/run.sh {path}"
+)
+
+# Where run.sh saves a beam_generate job's answers, from the step that ran it.
+BEAM_ANSWERS_DOWNLOAD = (
+    "buildkite-agent artifact download 'results/*/kvv-beam_generate/answers.jsonl'"
+    " . --step {key}"
 )
 
 DEFAULT_TIMEOUT = 120
@@ -164,12 +174,17 @@ def resolved_image(data, profile):
 
 def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
     hf_home = profile["hf_home"]  # set per profile in lib/gpu_profiles.yaml
+    # Keep in sync with ci-infra's b200_plugin_template and b200-isolated admission.
     return {
         "kubernetes": {
             "podSpec": {
                 "runtimeClassName": "nvidia",
-                "hostNetwork": True,
-                "dnsPolicy": "ClusterFirstWithHostNet",
+                "hostNetwork": False,
+                "automountServiceAccountToken": False,
+                "serviceAccountName": "b200-job",
+                "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+                "nodeSelector": {"vllm.ai/ci-pool": "b200-isolated"},
+                "dnsPolicy": "ClusterFirst",
                 "imagePullSecrets": [
                     {"name": "k8s-ecr-login-renew-docker-secret"},
                 ],
@@ -178,7 +193,9 @@ def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
                         "image": image,
                         "resources": {"limits": {"nvidia.com/gpu": num_gpus}},
                         "securityContext": {
+                            "allowPrivilegeEscalation": False,
                             "capabilities": {
+                                "drop": ["ALL"],
                                 "add": ["IPC_LOCK", "SYS_RESOURCE"],
                             },
                         },
@@ -189,13 +206,18 @@ def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
                         "env": [
                             {"name": "VLLM_USAGE_SOURCE", "value": "ci-test"},
                             {"name": "NCCL_CUMEM_HOST_ENABLE", "value": "0"},
+                            # Isolated B200 pods run with hostNetwork=False, so pin
+                            # NCCL/UCX to the node-local full-PKey IB HCA (mlx5_0).
+                            {"name": "NCCL_IB_HCA", "value": "=mlx5_0"},
+                            {"name": "UCX_NET_DEVICES", "value": "mlx5_0:1,eth0,lo"},
                             {"name": "HF_HOME", "value": hf_home},
                             {
                                 "name": "HF_TOKEN",
                                 "valueFrom": {
                                     "secretKeyRef": {
-                                        "name": "hf-token-secret",
+                                        "name": "hf-readonly-token",
                                         "key": "token",
+                                        "optional": True,
                                     },
                                 },
                             },
@@ -204,10 +226,7 @@ def b200_k8s_plugin(image, num_gpus, profile=None, gpu=None):
                 ],
                 "volumes": [
                     {"name": "devshm", "emptyDir": {"medium": "Memory"}},
-                    {
-                        "name": "raid",
-                        "hostPath": {"path": "/raid", "type": "DirectoryOrCreate"},
-                    },
+                    {"name": "raid", "emptyDir": {}},
                 ],
             },
         },
@@ -371,6 +390,34 @@ def make_step(path, data, profiles):
     return step
 
 
+def make_steps(path, data, profiles):
+    """A workload's steps: one, or one per kvv step, which run.sh runs with
+    KVV_STEP set to its name, so that each fits a CI pod's deadline."""
+    step = make_step(path, data, profiles)
+    kvv = (data.get("kvv") or {}).get("steps") or {}
+    if len(kvv) < 2:
+        return [step]
+    stem = os.path.basename(path).removesuffix(".yaml")
+    gen = next((name for name, jobs in kvv.items() if "beam_generate" in jobs), None)
+    steps = []
+    for name, jobs in kvv.items():
+        s = copy.deepcopy(step)
+        s.update(label=f"{s['label']}: {name}", key=f"{stem}-{name}")
+        s["env"] = {**s.get("env", {}), "KVV_STEP": name}
+        if jobs == ["beam_judge"]:
+            # Runs even if beam_generate's step failed. That step fails when
+            # any request failed all retries, but run_eval.sh still exits 0
+            # and the answers are saved; the judge scores those requests 0.
+            # If run_eval.sh itself failed, no answers are saved and this
+            # step fails too.
+            if gen is None:
+                sys.exit(f"{path}: kvv job beam_judge has no beam_generate step")
+            s["depends_on"] = [{"step": f"{stem}-{gen}", "allow_failure": True}]
+            s["commands"].insert(-1, BEAM_ANSWERS_DOWNLOAD.format(key=f"{stem}-{gen}"))
+        steps.append(s)
+    return steps
+
+
 def select_workloads(workloads):
     raw = (os.environ.get("WORKLOADS") or "").strip()
     if raw:
@@ -422,7 +469,7 @@ def main():
             "no workloads to run: WORKLOADS env var not set and no workload"
             " has `nightly: true`"
         )
-    steps = [make_step(w["path"], w["data"], profiles) for w in selected]
+    steps = [s for w in selected for s in make_steps(w["path"], w["data"], profiles)]
     report_images(selected, profiles)
     print(yaml.dump({"steps": steps}, default_flow_style=False, sort_keys=False))
 

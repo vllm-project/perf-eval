@@ -138,6 +138,39 @@ def test_b200_cache_is_on_raid_not_root_disk():
     assert {"name": "HF_HOME", "value": "/raid/other"} in env, env
 
 
+def test_b200_k8s_plugin_matches_isolated_admission_contract():
+    """b200-k8s enforces b200-isolated admission: no hostNetwork/hostPath,
+    dedicated b200-job SA without token mount, RuntimeDefault seccomp, dropped
+    capabilities, mlx5_0 IB pinning, and optional hf-readonly-token."""
+    profile = g.load_profiles()["B200"]
+    pod = g.b200_k8s_plugin("img", 8, profile, "B200")["kubernetes"]["podSpec"]
+    assert pod["runtimeClassName"] == "nvidia"
+    assert pod["hostNetwork"] is False
+    assert pod["dnsPolicy"] == "ClusterFirst"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["serviceAccountName"] == "b200-job"
+    assert pod["nodeSelector"] == {"vllm.ai/ci-pool": "b200-isolated"}
+    assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+    assert all("emptyDir" in v and "hostPath" not in v for v in pod["volumes"]), pod["volumes"]
+    c = pod["containers"][0]
+    assert c["securityContext"]["allowPrivilegeEscalation"] is False
+    assert c["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    assert c["securityContext"]["capabilities"]["add"] == ["IPC_LOCK", "SYS_RESOURCE"]
+    env_by_name = {e["name"]: e for e in c["env"]}
+    assert env_by_name["NCCL_IB_HCA"]["value"] == "=mlx5_0"
+    assert env_by_name["UCX_NET_DEVICES"]["value"] == "mlx5_0:1,eth0,lo"
+    assert env_by_name["HF_TOKEN"] == {
+        "name": "HF_TOKEN",
+        "valueFrom": {
+            "secretKeyRef": {
+                "name": "hf-readonly-token",
+                "key": "token",
+                "optional": True,
+            },
+        },
+    }
+
+
 def test_nvidia_plugin_profiles_set_hf_home():
     """b200_k8s_plugin reads hf_home from the profile with no default, so every
     shipped profile that uses it must set one."""
@@ -344,6 +377,26 @@ def test_step_retry_can_be_disabled():
         g.load_profiles(),
     )
     assert step["retry"] is None
+
+
+def test_kvv_steps():
+    """One kvv step is the workload's step; several are a step each, run with
+    KVV_STEP set, and a beam_judge step downloads beam_generate's answers."""
+    def make(steps):
+        data = {"name": "k", "gpu": "MI355X", "kvv": {"steps": steps}}
+        with build_env():
+            return g.make_steps("workloads/k.yaml", data, g.load_profiles())
+
+    (one,) = make({"all": ["ocrbench_thinking_effort:max", "beam_generate", "beam_judge"]})
+    assert "key" not in one and "KVV_STEP" not in one.get("env", {})
+    ocr, gen, judge = make({"ocr": ["ocrbench_thinking_effort:max"], "gen": ["beam_generate"],
+                            "judge": ["beam_judge"]})
+    assert [(s["key"], s["env"]["KVV_STEP"]) for s in (ocr, gen, judge)] == [
+        ("k-ocr", "ocr"), ("k-gen", "gen"), ("k-judge", "judge")]
+    assert "depends_on" not in gen and gen["commands"] == ocr["commands"]
+    assert judge["depends_on"] == [{"step": "k-gen", "allow_failure": True}]
+    assert judge["commands"] == [*gen["commands"][:-1],
+                                 g.BEAM_ANSWERS_DOWNLOAD.format(key="k-gen"), gen["commands"][-1]]
 
 
 def main():
