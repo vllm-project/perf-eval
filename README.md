@@ -162,7 +162,6 @@ Run the CPU-only regression tests with:
 ```bash
 python3 .buildkite/test_generate_pipeline.py
 python3 .buildkite/test_benchmark_repetitions.py
-python3 .buildkite/test_run_kvv.py
 ```
 
 They require only the standard library and PyYAML; the Buildkite bootstrap runs them before uploading GPU steps.
