@@ -27,6 +27,4 @@ deepswe:
     - koota-composite-trait-aspects
     - wasmi-trap-coredumps
   concurrency: 5
-  step_limit: 100
   timeout_minutes: 60
-  model_kwargs: {temperature: 1.0, top_p: 0.95}

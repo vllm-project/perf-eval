@@ -616,14 +616,17 @@ def kvv_step_jobs(data: dict, path: str) -> list:
     return steps[step]
 
 
-DEEPSWE_INTS = {"n_tasks": 1, "seed": 0, "concurrency": 1, "step_limit": 0, "timeout_minutes": 1}
+DEEPSWE_INTS = {"n_tasks": 1, "seed": 0, "concurrency": 1, "timeout_minutes": 1}
+DEEPSWE_EFFORTS = ("low", "high", "max")
 
 
 def validate_deepswe(deepswe: object, path: str) -> None:
     if not isinstance(deepswe, dict):
         sys.exit(f"{path}: deepswe must be a mapping")
-    if extra := set(deepswe) - {*DEEPSWE_INTS, "ref", "tasks", "model_kwargs"}:
+    if extra := set(deepswe) - {*DEEPSWE_INTS, "ref", "tasks", "effort"}:
         sys.exit(f"{path}: deepswe block has unsupported fields {sorted(extra)}")
+    if deepswe.get("effort", "max") not in DEEPSWE_EFFORTS:
+        sys.exit(f"{path}: deepswe.effort must be one of {', '.join(DEEPSWE_EFFORTS)}")
     tasks = deepswe.get("tasks")
     if tasks is not None and not (isinstance(tasks, list) and tasks and all(isinstance(t, str) for t in tasks)):
         sys.exit(f"{path}: deepswe.tasks must be a non-empty list of task ids")

@@ -63,7 +63,7 @@ def write_deepswe_workload(tmp_path: Path, deepswe: object) -> Path:
     return workload
 
 
-@pytest.mark.parametrize("deepswe", [{}, {"tasks": ["a-b"], "concurrency": 2, "model_kwargs": {"temperature": 1}}])
+@pytest.mark.parametrize("deepswe", [{}, {"tasks": ["a-b"], "concurrency": 2, "effort": "high"}])
 def test_emits_deepswe_config(tmp_path, capsys, deepswe):
     parse_workload.main(str(write_deepswe_workload(tmp_path, deepswe)))
     line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("WORKLOAD_DEEPSWE_CONFIG="))
@@ -76,7 +76,8 @@ def test_emits_deepswe_config(tmp_path, capsys, deepswe):
         ([], "must be a mapping"),
         ({"tasks": ["a"], "n_tasks": 1}, "not both"),
         ({"tasks": []}, "non-empty list"),
-        ({"step_limit": True}, "deepswe.step_limit must be an integer >= 0"),
+        ({"timeout_minutes": True}, "deepswe.timeout_minutes must be an integer >= 1"),
+        ({"effort": "medium"}, "deepswe.effort must be one of"),
         ({"agent": "codex"}, "unsupported fields"),
     ],
 )
