@@ -1,5 +1,4 @@
 # Kimi-K3.1-Pro on AMD MI355X: a small DeepSWE smoke test (see README "Run DeepSWE").
-# Needs a Docker daemon where run.sh runs for the task containers.
 name: kimi_k3_1_pro_deepswe_mi355x
 gpu: MI355X
 num_gpus: 8
