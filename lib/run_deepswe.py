@@ -328,7 +328,7 @@ def run_task(task_dir: Path, cfg: dict, spec: dict) -> dict:
         remove(work / "agent")
         reward = grade(task_dir, image, spec, work / "verify", out, int(meta["verifier"]["timeout_sec"]))
         row |= {"reward": reward.get("reward"), "f2p": f"{reward.get('f2p_passed')}/{reward.get('f2p_total')}",
-                "p2p": f"{reward.get('p2p_passed')}/{reward.get('p2p_total')}", "partial": reward.get("partial")}
+                "p2p": f"{reward.get('p2p_passed')}/{reward.get('p2p_total')}", "f2p_rate": reward.get("f2p")}
         row["problems"] += [] if row["reward"] in (0, 1) else ["grader crashed"]
     except Exception as e:  # noqa: BLE001  a task's failure is its row
         row["problems"] = [f"{type(e).__name__}: {e}"]
@@ -367,10 +367,12 @@ def run(args, cfg: dict) -> None:
     n, passed = len(rows), sum(r["reward"] == 1 for r in rows)
     score, errors = passed / n, sum(bool(r["problems"]) for r in rows)
     stderr = math.sqrt(score * (1 - score) / n)
-    partial = sum(r.get("partial") or 0 for r in rows) / n
+    # Pass-to-pass tests outnumber fail-to-pass ones, often 100 to 1, so this
+    # tracks progress on what each task asks for, not the grader's "partial".
+    f2p = sum(r.get("f2p_rate") or 0 for r in rows) / n
     out = Path(args.out)
     (out / "summary.json").write_text(json.dumps({"score": score, "stderr": stderr, "passed": passed, "tasks": n,
-                                                  "partial": partial, "errors": errors, "config": cfg,
+                                                  "f2p_rate": f2p, "errors": errors, "config": cfg,
                                                   "results": rows}, indent=2))
     # lm_eval's results format, for ingest.py.
     (out / f"results_{time.strftime('%Y-%m-%dT%H-%M-%S')}.json").write_text(json.dumps({
@@ -378,7 +380,7 @@ def run(args, cfg: dict) -> None:
         "configs": {"deepswe": {"task": "deepswe", "num_fewshot": 0}}, "versions": {"deepswe": 1},
         "n-shot": {"deepswe": 0}, "config": {"model": "local-chat-completions", "model_args": f"model={args.model}"},
     }))
-    print(f"[deepswe] {passed}/{n} passed ({score:.3f} ± {stderr:.3f}), mean partial credit {partial:.3f}, "
+    print(f"[deepswe] {passed}/{n} passed ({score:.3f} ± {stderr:.3f}), mean fail-to-pass rate {f2p:.3f}, "
           f"{errors} with errors", flush=True)
     sys.exit(1 if errors else 0)
 
