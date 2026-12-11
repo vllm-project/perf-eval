@@ -52,6 +52,7 @@ DONE = ".perf-eval-complete"
 DEFAULTS = {"ref": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea", "tasks": None, "n_tasks": None,
             "seed": 0, "concurrency": 8, "timeout_minutes": None, "effort": "max"}
 CACHE = Path(os.environ.get("DEEPSWE_CACHE_DIR") or ".deepswe").resolve()
+PULLS = threading.BoundedSemaphore(8)
 MANIFESTS = ", ".join(f"application/vnd.{t}+json" for t in (
     "oci.image.index.v1", "docker.distribution.manifest.list.v2",
     "oci.image.manifest.v1", "docker.distribution.manifest.v2"))
@@ -125,7 +126,15 @@ def pull(image: str) -> tuple[Path, list[str]]:
 
     def get(path: str, accept: str | None = None):
         h = headers | ({"Accept": accept} if accept else {})
-        return opener.open(urllib.request.Request(f"{base}/{path}", headers=h), timeout=600)
+        # Anonymous pulls are rate limited (ECR Public answers 429), so back off.
+        for attempt in range(8):
+            try:
+                return opener.open(urllib.request.Request(f"{base}/{path}", headers=h), timeout=600)
+            except urllib.error.HTTPError as e:
+                if e.code not in (429, 500, 502, 503, 504) or attempt == 7:
+                    raise
+                wait = e.headers.get("Retry-After", "")
+                time.sleep(int(wait) if wait.isdigit() else min(300, 5 * 2 ** attempt) * random.uniform(0.5, 1.5))
 
     try:
         get(f"manifests/{tag}", MANIFESTS).close()
@@ -319,7 +328,8 @@ def run_task(task_dir: Path, cfg: dict, spec: dict) -> dict:
     out.mkdir(parents=True)
     row, start = {"task": task_dir.name, "language": meta["metadata"]["language"], "reward": None}, time.monotonic()
     try:
-        image, env = pull(meta["environment"]["docker_image"])
+        with PULLS:
+            image, env = pull(meta["environment"]["docker_image"])
         spec = spec | {"env": env}
         work.mkdir(parents=True)
         subprocess.run(["cp", "-a", str(image), str(work / "agent")], check=True)
