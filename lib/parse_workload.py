@@ -606,7 +606,7 @@ def kvv_step_jobs(data: dict, path: str) -> list:
     sets when kvv has several steps, or else all of them in order. A workload
     with several kvv steps runs only kvv."""
     steps = (data.get("kvv") or {}).get("steps") or {}
-    if len(steps) > 1 and any(data.get(k) for k in ("lm_eval", "vllm_bench", "aiperf", "bfcl")):
+    if len(steps) > 1 and any(data.get(k) for k in ("lm_eval", "vllm_bench", "aiperf", "bfcl", "deepswe")):
         sys.exit(f"{path}: a workload with several kvv steps runs only kvv")
     step = os.environ.get("KVV_STEP")
     if not step:
@@ -614,6 +614,25 @@ def kvv_step_jobs(data: dict, path: str) -> list:
     if step not in steps:
         sys.exit(f"{path}: KVV_STEP={step} is not a kvv step (have {', '.join(steps)})")
     return steps[step]
+
+
+DEEPSWE_INTS = {"n_tasks": 1, "seed": 0, "concurrency": 1, "step_limit": 0, "timeout_minutes": 1}
+
+
+def validate_deepswe(deepswe: object, path: str) -> None:
+    if not isinstance(deepswe, dict):
+        sys.exit(f"{path}: deepswe must be a mapping")
+    if extra := set(deepswe) - {*DEEPSWE_INTS, "ref", "tasks", "model_kwargs"}:
+        sys.exit(f"{path}: deepswe block has unsupported fields {sorted(extra)}")
+    tasks = deepswe.get("tasks")
+    if tasks is not None and not (isinstance(tasks, list) and tasks and all(isinstance(t, str) for t in tasks)):
+        sys.exit(f"{path}: deepswe.tasks must be a non-empty list of task ids")
+    if tasks is not None and deepswe.get("n_tasks") is not None:
+        sys.exit(f"{path}: deepswe sets tasks or n_tasks, not both")
+    for key, minimum in DEEPSWE_INTS.items():
+        v = deepswe.get(key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < minimum):
+            sys.exit(f"{path}: deepswe.{key} must be an integer >= {minimum}")
 
 
 def server_env(profile: dict, env: dict | None) -> dict:
@@ -647,11 +666,12 @@ def main(path: str) -> None:
     bench_configs = bench.get("configs") or []
     aiperf_configs = aiperf.get("configs") or []
     kvv = data.get("kvv") or {}
+    deepswe = data.get("deepswe")
 
-    if not tasks and not bench_configs and not bfcl and not aiperf_configs and not kvv:
+    if not tasks and not bench_configs and not bfcl and not aiperf_configs and not kvv and deepswe is None:
         sys.exit(
             f"{path}: workload must define at least one of lm_eval, vllm_bench, "
-            f"aiperf, bfcl, or kvv"
+            f"aiperf, bfcl, kvv, or deepswe"
         )
 
     if tasks:
@@ -670,6 +690,8 @@ def main(path: str) -> None:
     if kvv:
         validate_kvv(kvv, path)
     kvv_jobs = kvv_step_jobs(data, path)
+    if deepswe is not None:
+        validate_deepswe(deepswe, path)
 
     serve_args = apply_default_serve_args(serve_args, profile.get("default_serve_args"))
     image, vllm_commit = resolve_image(vllm, profile)
@@ -706,6 +728,7 @@ def main(path: str) -> None:
     emit("KVV_JUDGE_NAME", KVV_JUDGE_NAME if judge else "")
     emit("KVV_JUDGE_SERVE_ARGS", judge_serve_args)
     emit("KVV_JUDGE_ENV", env_lines(server_env(profile, judge.get("env"))) if judge else "")
+    emit("DEEPSWE_CONFIG", json.dumps(deepswe, separators=(",", ":")) if deepswe is not None else "")
     emit("BENCH_DEVICE", metadata.get("device") or gpu.lower())
     emit("BENCH_TP", tp)
     emit(

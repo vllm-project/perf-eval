@@ -1,4 +1,5 @@
 import importlib.util
+import shlex
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,37 @@ def write_workload(tmp_path: Path, startup_timeout_s: object) -> Path:
         )
     )
     return workload
+
+
+def write_deepswe_workload(tmp_path: Path, deepswe: object) -> Path:
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "workloads").mkdir()
+    (tmp_path / "lib" / "gpu_profiles.yaml").write_text(yaml.safe_dump({"MI355X": {}}))
+    workload = tmp_path / "workloads" / "workload.yaml"
+    workload.write_text(yaml.safe_dump({"name": "t", "gpu": "MI355X", "vllm": {"model": "m"}, "deepswe": deepswe}))
+    return workload
+
+
+@pytest.mark.parametrize("deepswe", [{}, {"tasks": ["a-b"], "concurrency": 2, "model_kwargs": {"temperature": 1}}])
+def test_emits_deepswe_config(tmp_path, capsys, deepswe):
+    parse_workload.main(str(write_deepswe_workload(tmp_path, deepswe)))
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("WORKLOAD_DEEPSWE_CONFIG="))
+    assert yaml.safe_load(shlex.split(line.partition("=")[2])[0]) == deepswe
+
+
+@pytest.mark.parametrize(
+    ("deepswe", "error"),
+    [
+        ([], "must be a mapping"),
+        ({"tasks": ["a"], "n_tasks": 1}, "not both"),
+        ({"tasks": []}, "non-empty list"),
+        ({"step_limit": True}, "deepswe.step_limit must be an integer >= 0"),
+        ({"agent": "codex"}, "unsupported fields"),
+    ],
+)
+def test_rejects_invalid_deepswe(tmp_path, deepswe, error):
+    with pytest.raises(SystemExit, match=error):
+        parse_workload.main(str(write_deepswe_workload(tmp_path, deepswe)))
 
 
 def test_emits_server_startup_timeout(tmp_path, capsys):

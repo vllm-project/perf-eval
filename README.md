@@ -36,8 +36,9 @@ A recipe has top-level metadata plus up to four eval blocks:
 - **`aiperf:`** — *what perf to measure with [aiperf](https://pypi.org/project/aiperf/).* Lists `aiperf profile` configs for scenarios `vllm bench serve` doesn't cover (e.g. prefix-cache sweeps, server-side token counting). aiperf is pip-installed at run time because the vLLM images don't ship it. Artifacts are saved under `results/<name>/aiperf-<config>/` and uploaded as Buildkite artifacts; there is no dashboard ingest yet. Optional.
 - **`bfcl:`** — *function-calling eval.* Runs [BFCL](https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard) test categories against the live server. Some models need `--enable-auto-tool-choice` and `--tool-call-parser` in `serve_args`. Results are transformed to lm_eval format and ingested as `bfcl_<category>` tasks. Optional.
 - **`kvv:`** — *Kimi vendor verification.* Runs [Kimi Vendor Verifier](https://github.com/MoonshotAI/Kimi-Vendor-Verifier) jobs (`run_eval.sh <job>`) against the live server. Each job's score is ingested as a `kvv_<job>` task. Optional.
+- **`deepswe:`** — *coding-agent eval.* Runs [DeepSWE](https://github.com/datacurve-ai/deep-swe) tasks against the live server; see [Run DeepSWE](#run-deepswe). Ingested as a `deepswe` task. Optional.
 
-Include one or more of `lm_eval:` / `vllm_bench:` / `aiperf:` / `bfcl:` / `kvv:` depending on what you want out of this recipe.
+Include one or more of `lm_eval:` / `vllm_bench:` / `aiperf:` / `bfcl:` / `kvv:` / `deepswe:` depending on what you want out of this recipe.
 
 ```yaml
 name: qwen3_5-h200       # used in container name and results/<name>/
@@ -89,6 +90,13 @@ kvv:                     # Kimi Vendor Verifier (optional)
   ref: 2919593206c7370dfa71463f274795527bd7ca48  # KVV commit (full SHA)
   steps:                 # CI steps, each a list of run_eval.sh jobs
     eval: [ocrbench_thinking_effort:max, MMMU_pro_thinking_effort:max]
+
+deepswe:                 # DeepSWE (optional; `deepswe: {}` runs all 113 tasks)
+  tasks: [abs-module-cache-flags, abs-stepped-slices]  # or n_tasks: 20 (+ seed) for a random subset
+  concurrency: 8         # default 8
+  step_limit: 150        # model calls per task; default 0, no limit
+  timeout_minutes: 90    # per task; default the task's own (180)
+  model_kwargs: {temperature: 1.0}  # merged into every request
 
 vllm_bench:              # perf runs (optional) — fed to the perf dashboard
   configs:
@@ -238,6 +246,19 @@ A real run needs a GPU host with Docker, vLLM, and lm-eval available:
 ```
 
 Locally, you can smoke-test recipe changes without a GPU — see `CLAUDE.md` for the parser stub and shell-syntax checks.
+
+### Run DeepSWE
+
+`lib/run_deepswe.py` runs [DeepSWE](https://github.com/datacurve-ai/deep-swe)'s 113 coding tasks without its Pier/Harbor/Modal harness. Per task, [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) works on the task's prompt as Pier runs it, with its commands in a no-network container of the task image; its commits are then graded by the task's own `tests/test.sh` in a fresh container. The containers are CPU-only siblings on the host's Docker daemon, so the host needs `docker` (Kubernetes-pod profiles fail fast). The step fails only on infrastructure errors, not on tasks the model fails. Scores are for comparing runs of the same config, not with DeepSWE's leaderboard; a 20-task subset is about ±10 points noisy.
+
+It also runs on its own against any server, e.g. one you started on a GPU node:
+
+```bash
+python3 lib/run_deepswe.py run --model <served name> --base-url http://localhost:8000 --out results/deepswe \
+  --config '{"n_tasks": 10, "step_limit": 150, "timeout_minutes": 90}'
+```
+
+Each task's directory under `--out` has the trajectory, `model.patch` and the verifier's reports; `summary.json` has the results.
 
 ## Agents
 

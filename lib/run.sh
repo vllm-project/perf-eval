@@ -47,6 +47,7 @@ trap 'nsys_finalize "$CONTAINER"; stop_server "$CONTAINER"' EXIT
 
 # KVV is fetched before any server starts, so a failed fetch costs no startup.
 [[ -z "$WORKLOAD_KVV_JOBS" ]] || python3 "$DIR/run_kvv.py" fetch "$WORKLOAD_KVV_REF"
+[[ -z "$WORKLOAD_DEEPSWE_CONFIG" ]] || python3 "$DIR/run_deepswe.py" prepare --config "$WORKLOAD_DEEPSWE_CONFIG"
 
 # A kvv step of only beam_judge serves only its judge, and scores the answers
 # an earlier step's beam_generate saved (generate_pipeline.py downloads them).
@@ -138,6 +139,16 @@ while IFS=$'\t' read -r category num_threads temperature maximum_step_limit max_
   fi
 done <<< "$WORKLOAD_BFCL_TSV"
 
+# Before kvv, whose BEAM judge replaces the server.
+deepswe_failed=false
+if [[ -n "$WORKLOAD_DEEPSWE_CONFIG" ]]; then
+  echo "--- :hammer_and_wrench: deepswe"
+  python3 "$DIR/run_deepswe.py" run --model "$WORKLOAD_MODEL" --base-url "$BASE_URL" \
+    --out "${RESULTS_DIR}/deepswe" --config "$WORKLOAD_DEEPSWE_CONFIG" </dev/null || deepswe_failed=true
+  python3 "$DIR/ingest.py" --results-dir "${RESULTS_DIR}/deepswe" --workload "$WORKLOAD_NAME" \
+    --task deepswe --no-samples || true
+fi
+
 # BEAM's judge is KVV's kimi-k2.6, not the model under test. Both don't fit on
 # the GPUs at once, so the judge replaces the server on the same port;
 # parse_workload.py keeps beam_judge the last job.
@@ -185,3 +196,4 @@ if [[ -f "${RESULTS_DIR}/kvv-summary.md" ]] && command -v buildkite-agent >/dev/
       --context "kvv-${WORKLOAD_NAME}${KVV_STEP:+-${KVV_STEP}}" || true
 fi
 [[ ${#kvv_failed[@]} -eq 0 ]] || { echo "kvv jobs failed: ${kvv_failed[*]}" >&2; exit 1; }
+[[ $deepswe_failed == false ]] || { echo "deepswe failed" >&2; exit 1; }

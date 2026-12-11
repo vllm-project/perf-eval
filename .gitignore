@@ -4,3 +4,4 @@ __pycache__/
 .hf-cache/
 results/
 .kvv/
+.deepswe/
