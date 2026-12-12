@@ -51,6 +51,13 @@ KIMI_HOME = "/installed-agent/kimi-home"
 DONE = ".perf-eval-complete"
 DEFAULTS = {"ref": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea", "tasks": None, "n_tasks": None,
             "seed": 0, "concurrency": 8, "timeout_minutes": None, "effort": "max"}
+# Their reference solutions fail under proot on the MI355X pods: go segfaults
+# building or testing the first four, with or without PROOT_NO_SECCOMP, and a
+# timing test (eicrud) and a GOGC test (prometheus) fail. Left out unless
+# listed in tasks.
+EXCLUDED = {"arcane-drift-detection-baselines", "goreleaser-retry-publish-auditing",
+            "kgateway-consistent-hash-policy", "ytt-jsonpath-query-api",
+            "eicrud-keyset-pagination-cursor", "prometheus-transactional-reload-status"}
 CACHE = Path(os.environ.get("DEEPSWE_CACHE_DIR") or ".deepswe").resolve()
 PULLS = threading.BoundedSemaphore(8)
 MANIFESTS = ", ".join(f"application/vnd.{t}+json" for t in (
@@ -352,8 +359,9 @@ def run_task(task_dir: Path, cfg: dict, spec: dict) -> dict:
 def run(args, cfg: dict) -> None:
     tasks_dir, tools = prepare(cfg["ref"])
     available = sorted(p.name for p in tasks_dir.iterdir() if (p / "task.toml").is_file())
-    ids = cfg["tasks"] or (sorted(random.Random(cfg["seed"]).sample(available, min(cfg["n_tasks"], len(available))))
-                           if cfg["n_tasks"] else available)
+    usable = [t for t in available if t not in EXCLUDED]
+    ids = cfg["tasks"] or (sorted(random.Random(cfg["seed"]).sample(usable, min(cfg["n_tasks"], len(usable))))
+                           if cfg["n_tasks"] else usable)
     if unknown := set(ids) - set(available):
         sys.exit(f"[deepswe] unknown tasks: {sorted(unknown)}")
     url = urllib.parse.urlparse(args.base_url)

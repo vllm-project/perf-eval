@@ -91,7 +91,7 @@ kvv:                     # Kimi Vendor Verifier (optional)
   steps:                 # CI steps, each a list of run_eval.sh jobs
     eval: [ocrbench_thinking_effort:max, MMMU_pro_thinking_effort:max]
 
-deepswe:                 # DeepSWE (optional; `deepswe: {}` runs all 113 tasks)
+deepswe:                 # DeepSWE (optional; `deepswe: {}` runs the 107 that work under proot)
   tasks: [abs-module-cache-flags, abs-stepped-slices]  # or n_tasks: 20 (+ seed) for a random subset
   concurrency: 8         # default 8
   timeout_minutes: 90    # per task; default the task's own (180)
@@ -248,7 +248,7 @@ Locally, you can smoke-test recipe changes without a GPU — see `CLAUDE.md` for
 
 ### Run DeepSWE
 
-`lib/run_deepswe.py` runs [DeepSWE](https://github.com/datacurve-ai/deep-swe)'s 113 coding tasks without its Pier/Harbor/Modal harness. Per task, kimi-code (pinned 0.29.1), the agent the [Kimi Vendor Verifier](https://github.com/MoonshotAI/Kimi-Vendor-Verifier) runs DeepSWE with, works on the task's prompt with KVV's settings, in a copy of the task image's filesystem; its commits are then graded by the task's own `tests/test.sh` in a fresh copy. No Docker daemon is needed, so it runs in Kubernetes pods too: images are pulled straight from their registry into `.deepswe/` (about 3 GB per task) and everything runs as root under [proot](https://proot-me.github.io/). Where the host allows unprivileged user namespaces (`unshare -Urn`), as on the MI355X pods, tasks have no network except a relay to the model server. Tasks get no CPU or memory limits. The step fails only on infrastructure errors, not on tasks the model fails; `summary.json` also has each task's passing fail-to-pass and pass-to-pass tests, and the mean fail-to-pass rate, which moves with near misses that the pass rate doesn't count. Scores are for comparing runs of the same config, not with DeepSWE's leaderboard; a 20-task subset is about ±10 points noisy.
+`lib/run_deepswe.py` runs [DeepSWE](https://github.com/datacurve-ai/deep-swe)'s 113 coding tasks without its Pier/Harbor/Modal harness. Per task, kimi-code (pinned 0.29.1), the agent the [Kimi Vendor Verifier](https://github.com/MoonshotAI/Kimi-Vendor-Verifier) runs DeepSWE with, works on the task's prompt with KVV's settings, in a copy of the task image's filesystem; its commits are then graded by the task's own `tests/test.sh` in a fresh copy. No Docker daemon is needed, so it runs in Kubernetes pods too: images are pulled straight from their registry into `.deepswe/` (about 3 GB per task) and everything runs as root under [proot](https://proot-me.github.io/). Where the host allows unprivileged user namespaces (`unshare -Urn`), as on the MI355X pods, tasks have no network except a relay to the model server. Tasks get no CPU or memory limits. The 6 tasks whose reference solutions fail under proot on the MI355X pods are left out unless listed in `tasks`, so a full run is 107 tasks; all of those pass with their reference solutions there. The step fails only on infrastructure errors, not on tasks the model fails; `summary.json` also has each task's passing fail-to-pass and pass-to-pass tests, and the mean fail-to-pass rate, which moves with near misses that the pass rate doesn't count. Scores are for comparing runs of the same config, not with DeepSWE's leaderboard; a 20-task subset is about ±10 points noisy.
 
 It also runs on its own against any server, e.g. one you started on a GPU node:
 
