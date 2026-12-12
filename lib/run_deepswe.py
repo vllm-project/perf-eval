@@ -31,6 +31,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -232,9 +233,23 @@ def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
             if shared else out_dir / "pier")
     shutil.rmtree(jobs, ignore_errors=True)
     jobs.mkdir(parents=True)
+    # The shared volume's cleaner removes deepswe-* directories not modified
+    # for about 5 minutes, which is how a cancelled job's trials go away.
+    done = threading.Event()
+
+    def heartbeat():
+        while not done.wait(60):
+            try:
+                os.utime(jobs)
+            except OSError:
+                pass
+
+    if shared:
+        threading.Thread(target=heartbeat, daemon=True).start()
     try:
         return run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset)
     finally:
+        done.set()
         if shared:
             shutil.rmtree(jobs, ignore_errors=True)
 
