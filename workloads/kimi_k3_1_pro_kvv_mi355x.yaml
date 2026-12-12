@@ -37,11 +37,13 @@ vllm:
 
 kvv:
   ref: 2919593206c7370dfa71463f274795527bd7ca48
-  # run_eval.sh all's order, with BEAM last: its judge replaces the server.
+  # run_eval.sh all's order, then DeepSWE, with BEAM last: its judge replaces
+  # the server. DeepSWE runs on Pier, not run_eval.sh (see lib/run_deepswe.py).
   steps:
     ocrbench: [ocrbench_thinking_effort:max]
     mmmu_pro: [MMMU_pro_thinking_effort:max]
     toolcall: [toolcall_thinking_effort:max]
+    deepswe: [deepswe]
     beam_generate: [beam_generate]
     beam_judge: [beam_judge]
   # Served as kimi-k2.6, the name run_eval.sh's beam_judge asks for. BEAM reads

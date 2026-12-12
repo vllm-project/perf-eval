@@ -24,7 +24,8 @@ eval "$WORKLOAD_EXPORTS"
 export WORKLOAD_IMAGE WORKLOAD_VLLM_COMMIT WORKLOAD_SERVER_RUNTIME
 echo "image: $WORKLOAD_IMAGE  commit: ${WORKLOAD_VLLM_COMMIT:-unknown}"
 
-PORT="${PERF_EVAL_SERVER_PORT:-$(pick_server_port)}"
+# A workload that needs a fixed port (KVV's DeepSWE: 443) sets it.
+PORT="${PERF_EVAL_SERVER_PORT:-${WORKLOAD_SERVER_PORT:-$(pick_server_port)}}"
 CONTAINER="perf-eval-${WORKLOAD_NAME}-$$"
 RESULTS_DIR="results/${WORKLOAD_NAME}"
 BASE_URL="http://localhost:${PORT}"

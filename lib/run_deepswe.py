@@ -1,0 +1,237 @@
+"""Run KVV's DeepSWE benchmark against the running vLLM server.
+
+run_kvv.py calls this for the `deepswe` job. KVV runs DeepSWE
+(https://github.com/datacurve-ai/deep-swe, 113 coding-agent tasks) on the Pier
+platform with kimi-code as the agent, not through run_eval.sh, and publishes
+neither its Pier adapter nor its Pier settings; deepswe/kimi_code_agent.py is
+ours. Pier runs every task as a Docker compose project (task sandbox, verifier
+and an egress proxy), so the job needs a Docker daemon with compose v2, and:
+
+- the model server on port 443: the agent reaches it through Pier's squid
+  proxy, which allows CONNECT only to 443. parse_workload.py serves a workload
+  with DeepSWE there.
+- the server addressed by IP: compose networks resolve the host's own name
+  through the host's resolver, which on Ubuntu maps it to 127.0.1.1.
+- the daemon seeing <out_dir> at the same path: Pier bind-mounts each trial's
+  verifier directory into its containers.
+
+A preflight checks all three before any task starts. DEEPSWE_TASKS (task
+names, comma-separated) runs a subset for trials; its result is incomplete.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+PIER_VERSION = "0.3.1"
+DEEPSWE_REPO = "datacurve-ai/deep-swe"
+DEEPSWE_SHA = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
+DEEPSWE_TASKS = 113
+# KVV requires kimi-code >= 0.29.0; 0.29.0 drops vLLM's `reasoning` field.
+# Moonshot publishes no checksum; this is the binary the n12 trials ran.
+KIMI_VERSION = "0.29.1"
+KIMI_SHA256 = "17bbd64d3f652b4a2cefe708265829ef184df05af133330744667e809aded31a"
+# KVV doesn't say; the InferenceX reference run used 12. Each task takes up to
+# 2 CPUs and 8 GB for the agent and again for the verifier.
+N_CONCURRENT = 12
+PREFLIGHT_IMAGE = "ubuntu:24.04"
+INFRA = ("Docker compose command failed", "429 Too Many Requests")
+DONE = ".perf-eval-complete"
+ADAPTER_DIR = Path(__file__).resolve().parent / "deepswe"
+
+
+class SetupError(Exception):
+    pass
+
+
+def log(msg: str) -> None:
+    print(f"[deepswe] {msg}", flush=True)
+
+
+def check(cmd: list[str], what: str, **kw) -> str:
+    proc = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if proc.returncode:
+        # stdout last: the preflight container reports what failed there.
+        raise SetupError(f"{what}: {(proc.stderr + proc.stdout).strip()[-500:]}")
+    return proc.stdout.strip()
+
+
+def install_pier(cache: Path, env: dict) -> Path:
+    """Pier in its own Python 3.12 (uv tool), under the cache; returns the pier binary."""
+    home = cache / f"pier-{PIER_VERSION}"
+    uv_env = {**env, "UV_TOOL_DIR": str(home / "tools"), "UV_TOOL_BIN_DIR": str(home / "bin"),
+              "UV_PYTHON_INSTALL_DIR": str(home / "python")}
+    check(["uv", "tool", "install", "--python", "3.12", f"datacurve-pier=={PIER_VERSION}"],
+          "installing Pier", env=uv_env)
+    # The adapter must import with Pier's own interpreter.
+    check([str(home / "tools" / "datacurve-pier" / "bin" / "python"), "-c", "import kimi_code_agent"],
+          "importing the kimi-code adapter", env={**env, "PYTHONPATH": str(ADAPTER_DIR)})
+    return home / "bin" / "pier"
+
+
+def fetch_deepswe(cache: Path) -> Path:
+    root = cache / f"deep-swe-{DEEPSWE_SHA}"
+    if not (root / DONE).is_file():
+        shutil.rmtree(root, ignore_errors=True)
+        check(["git", "clone", "-q", f"https://github.com/{DEEPSWE_REPO}.git", str(root)], "cloning deep-swe")
+        check(["git", "-C", str(root), "checkout", "-q", DEEPSWE_SHA], "checking out deep-swe")
+        (root / DONE).write_text(DEEPSWE_SHA + "\n")
+    tasks = root / "tasks"
+    n = len(list(tasks.glob("*/task.toml")))
+    if n != DEEPSWE_TASKS:
+        raise SetupError(f"deep-swe {DEEPSWE_SHA[:12]} has {n} tasks, expected {DEEPSWE_TASKS}")
+    return tasks
+
+
+def host_ip() -> str:
+    """The address this host routes out of (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("1.1.1.1", 53))
+        return s.getsockname()[0]
+
+
+def served_context(base_url: str, model: str) -> int:
+    with urllib.request.urlopen(base_url.rstrip("/") + "/v1/models", timeout=30) as r:
+        models = {m["id"]: m for m in json.load(r)["data"]}
+    if model not in models:
+        raise SetupError(f"server does not serve {model} (has {', '.join(models)})")
+    return int(models[model]["max_model_len"])
+
+
+def preflight(host: str, port: int, jobs: Path) -> None:
+    """From a container on a user-defined network, as Pier's squid runs: the
+    server resolves to a non-loopback address and accepts connections, and the
+    daemon bind-mounts `jobs` with this host's view of it."""
+    if port != 443:
+        raise SetupError(f"server on port {port}: Pier's proxy allows CONNECT only to 443")
+    token = f"perf-eval-{os.getpid()}"
+    (jobs / ".preflight").write_text(token)
+    net = f"perf-eval-preflight-{os.getpid()}"
+    script = (f"ip=$(getent ahostsv4 {host} | awk 'NR == 1 {{print $1}}'); "
+              f"[[ -n $ip && $ip != 127.* ]] || {{ echo \"{host} resolves to ${{ip:-nothing}}\"; exit 1; }}; "
+              f"timeout 5 bash -c '</dev/tcp/{host}/{port}' || {{ echo '{host}:{port} unreachable'; exit 1; }}; "
+              "cat /probe/.preflight 2>/dev/null || echo 'job directory not visible'")
+    check(["docker", "network", "create", net], "creating a Docker network")
+    try:
+        out = check(["docker", "run", "--rm", "--network", net, "-v", f"{jobs}:/probe:ro",
+                     PREFLIGHT_IMAGE, "bash", "-c", script], "preflight container")
+    finally:
+        subprocess.run(["docker", "network", "rm", net], capture_output=True)
+    if out.splitlines()[-1:] != [token]:
+        raise SetupError(f"the Docker daemon does not see {jobs} as this host does; Pier's bind mounts "
+                         "need the job directory at the same path on both")
+    (jobs / ".preflight").unlink()
+
+
+def minutes(timing: dict | None) -> float | None:
+    if not timing or not timing.get("started_at") or not timing.get("finished_at"):
+        return None
+    t0, t1 = (datetime.fromisoformat(timing[k]) for k in ("started_at", "finished_at"))
+    return round((t1 - t0).total_seconds() / 60, 1)
+
+
+def score(job_dir: Path, expected: int) -> tuple[dict, list[str]]:
+    """Resolve rate over the job's trials, as InferenceX's score_jobs.py: a task
+    is resolved when its verifier reward is 1 (every fail-to-pass and
+    pass-to-pass test passes); a trial without a reward counts as unresolved."""
+    tasks, no_result = {}, {}
+    for path in sorted(job_dir.glob("*/result.json")):
+        r = json.loads(path.read_text())
+        task = (r.get("task_name") or path.parent.name).split("/")[-1]
+        rewards = (r.get("verifier_result") or {}).get("rewards") or {}
+        e = r.get("exception_info")
+        exception = None
+        if e:
+            msg = str(e.get("exception_message") or "")
+            infra = " (infra)" if any(s in msg for s in INFRA) else ""
+            exception = f"{e.get('exception_type', 'exception')}{infra}: {msg[:160]}"
+        summary = {}
+        for s in sorted(path.parent.glob("**/agent/kimi-summary.json")):
+            summary = json.loads(s.read_text())
+        tasks[task] = {
+            "reward": rewards.get("reward", 0),
+            "f2p": f"{rewards.get('f2p_passed', '-')}/{rewards.get('f2p_total', '-')}",
+            "p2p": f"{rewards.get('p2p_passed', '-')}/{rewards.get('p2p_total', '-')}",
+            "agent_minutes": minutes(r.get("agent_execution")),
+            "exception": exception, **summary,
+        }
+        if "reward" not in rewards:
+            no_result[task] = exception or "no verifier result"
+    n = len(tasks)
+    resolved = sum(1 for t in tasks.values() if t["reward"] == 1)
+    rate = resolved / n if n else None
+    rg_missing = sum(t.get("rg_missing_errors", 0) for t in tasks.values())
+    result = {
+        "score": rate,
+        "stderr": math.sqrt(rate * (1 - rate) / (n - 1)) if n > 1 else 0.0,
+        "resolved": resolved, "tasks_run": n, "tasks_expected": expected,
+        "no_verifier_result": no_result, "rg_missing_errors": rg_missing,
+        "tasks": dict(sorted(tasks.items())),
+    }
+    problems = []
+    if n != expected:
+        problems.append(f"{n}/{expected} tasks ran")
+    if no_result:
+        problems.append(f"{len(no_result)} task(s) have no verifier result and scored as unresolved")
+    if rg_missing:
+        problems.append(f"{rg_missing} kimi-code Grep/Glob call(s) failed for want of ripgrep")
+    return result, problems
+
+
+def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
+        run_job) -> tuple[int, list[str], dict, list[str]]:
+    """Set up, preflight, run every task with Pier, score. Returns
+    (exit code, output lines, result, problems)."""
+    subset = [t.strip() for t in os.environ.get("DEEPSWE_TASKS", "").split(",") if t.strip()]
+    jobs = out_dir / "pier"
+    shutil.rmtree(jobs, ignore_errors=True)
+    jobs.mkdir(parents=True)
+    try:
+        if not shutil.which("docker"):
+            raise SetupError("no docker CLI: Pier runs every task through docker compose")
+        check(["docker", "compose", "version"], "docker compose v2")
+        cache.mkdir(parents=True, exist_ok=True)
+        pier = install_pier(cache, env)
+        tasks_dir = fetch_deepswe(cache)
+        missing = [t for t in subset if not (tasks_dir / t / "task.toml").is_file()]
+        if missing:
+            raise SetupError(f"DEEPSWE_TASKS names unknown tasks: {', '.join(missing)}")
+        port = urllib.parse.urlparse(base_url).port
+        max_len = served_context(base_url, model)
+        host = host_ip()
+        preflight(host, port, jobs)
+    except (SetupError, OSError) as e:
+        log(f"setup failed: {e}")
+        return 1, [], {}, [f"setup: {e}"]
+
+    api = f"http://{host}:{port}/v1"
+    log(f"pier {PIER_VERSION}, deep-swe {DEEPSWE_SHA[:12]}, kimi-code {KIMI_VERSION}, "
+        f"{len(subset) or DEEPSWE_TASKS} tasks at {N_CONCURRENT} concurrent, model at {api}")
+    inc = [a for t in subset for a in ("-i", t)]
+    cmd = [str(pier), "run", "-p", str(tasks_dir), *inc,
+           "--agent-import-path", "kimi_code_agent:KimiCode",
+           "--ak", f"base_url={api}", "--ak", f"model={model}", "--ak", f"max_context_size={max_len}",
+           "--ak", f"kimi_version={KIMI_VERSION}", "--ak", f"kimi_sha256={KIMI_SHA256}",
+           "--n-concurrent", str(N_CONCURRENT), "-o", str(jobs), "--job-name", "deepswe"]
+    rc, lines = run_job(cmd, out_dir, {**env, "PYTHONPATH": str(ADAPTER_DIR)}, out_dir / "pier.log")
+    result, problems = score(jobs / "deepswe", len(subset) or DEEPSWE_TASKS)
+    if subset:
+        problems.insert(0, f"DEEPSWE_TASKS ran {len(subset)} of {DEEPSWE_TASKS} tasks")
+    result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, kimi_code=KIMI_VERSION, n_concurrent=N_CONCURRENT)
+    return rc, lines, result, problems
+
+
+if __name__ == "__main__":
+    # Re-score an earlier run: run_deepswe.py <out_dir>/pier/deepswe
+    res, probs = score(Path(sys.argv[1]), DEEPSWE_TASKS)
+    print(json.dumps({**res, "problems": probs}, indent=2))

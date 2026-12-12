@@ -8,6 +8,7 @@ https://github.com/MoonshotAI/Kimi-Vendor-Verifier at <ref>. <out_dir> gets the
 job's log and outputs, a summary.json and, if it has a score, a
 results_<ts>.json for ingest.py; <out_dir>/../kvv-summary.md gets a row for the
 build annotation. Exits non-zero if the job failed or its result is incomplete.
+The `deepswe` job is not a run_eval.sh job; run_deepswe.py runs it on Pier.
 
 beam_judge judges the answers beam_generate saved in
 <out_dir>/../kvv-beam_generate/; run.sh serves the judge at <base_url>.
@@ -107,11 +108,11 @@ def kvv_env(model: str, base_url: str, out_dir: Path) -> dict:
     }
 
 
-def run_job(root: Path, job: str, env: dict, log_path: Path) -> tuple[int, list[str]]:
-    """run_eval.sh <job>, teeing its output to stdout and log_path."""
+def run_job(cmd: list[str], cwd: Path, env: dict, log_path: Path) -> tuple[int, list[str]]:
+    """Run cmd, teeing its output to stdout and log_path."""
     lines = []
     with log_path.open("w", encoding="utf-8") as f:
-        proc = subprocess.Popen(["bash", "run_eval.sh", job], cwd=root, env=env, text=True,
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace")
         for line in proc.stdout:
@@ -239,30 +240,41 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     if not shutil.which("uv"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
-    root = fetch_kvv(ref, cache)
-
-    # Remove what an earlier job or run left. BEAM resumes from its output
-    # files, so beam_generate starts from no answers.
-    answers = root / "beam" / "answers.jsonl"
-    saved = out_dir.parent / "kvv-beam_generate" / "answers.jsonl"
-    for p in [*job_outputs(root), answers, *([saved] if job == "beam_generate" else [])]:
-        p.unlink(missing_ok=True)
-    shutil.rmtree(out_dir / "inspect", ignore_errors=True)
-    if job == "beam_judge":
-        if not saved.is_file():
-            sys.exit(f"[kvv] beam_judge: no answers at {saved}; beam_generate failed or did not run")
-        shutil.copy2(saved, answers)
-
     log(f"{job}: model={model} kvv={ref}")
-    start = time.monotonic()
-    rc, lines = run_job(root, job, kvv_env(model, base_url, out_dir), out_dir / "run_eval.log")
-    minutes = (time.monotonic() - start) / 60
-    # Saved for beam_judge only if run_eval.sh exited 0: after a crash the
-    # answers are partial, and their mean is not the BEAM score.
-    if job == "beam_generate" and rc == 0 and answers.is_file():
-        shutil.copy2(answers, out_dir)
+    if job == "deepswe":
+        # Not a run_eval.sh job: KVV runs DeepSWE on Pier (see run_deepswe.py).
+        import run_deepswe
+        # perf-eval's venv is active in CI; Pier must use its own.
+        env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")}
+        start = time.monotonic()
+        rc, lines, result, problems = run_deepswe.run(model, base_url, out_dir, cache / "deepswe",
+                                                      env, run_job)
+        minutes = (time.monotonic() - start) / 60
+    else:
+        root = fetch_kvv(ref, cache)
 
-    result, problems = collect(job, root, out_dir, lines)
+        # Remove what an earlier job or run left. BEAM resumes from its output
+        # files, so beam_generate starts from no answers.
+        answers = root / "beam" / "answers.jsonl"
+        saved = out_dir.parent / "kvv-beam_generate" / "answers.jsonl"
+        for p in [*job_outputs(root), answers, *([saved] if job == "beam_generate" else [])]:
+            p.unlink(missing_ok=True)
+        shutil.rmtree(out_dir / "inspect", ignore_errors=True)
+        if job == "beam_judge":
+            if not saved.is_file():
+                sys.exit(f"[kvv] beam_judge: no answers at {saved}; beam_generate failed or did not run")
+            shutil.copy2(saved, answers)
+
+        start = time.monotonic()
+        rc, lines = run_job(["bash", "run_eval.sh", job], root, kvv_env(model, base_url, out_dir),
+                            out_dir / "run_eval.log")
+        minutes = (time.monotonic() - start) / 60
+        # Saved for beam_judge only if run_eval.sh exited 0: after a crash the
+        # answers are partial, and their mean is not the BEAM score.
+        if job == "beam_generate" and rc == 0 and answers.is_file():
+            shutil.copy2(answers, out_dir)
+
+        result, problems = collect(job, root, out_dir, lines)
     summary = {"job": job, "task": task, "model": model, "kvv_ref": ref, "exit_code": rc,
                "minutes": round(minutes, 1), "problems": problems, **result}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
