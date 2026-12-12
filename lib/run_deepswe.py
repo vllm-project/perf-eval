@@ -12,8 +12,11 @@ and an egress proxy), so the job needs a Docker daemon with compose v2, and:
   with DeepSWE there.
 - the server addressed by IP: compose networks resolve the host's own name
   through the host's resolver, which on Ubuntu maps it to 127.0.1.1.
-- the daemon seeing <out_dir> at the same path: Pier bind-mounts each trial's
-  verifier directory into its containers.
+- the daemon seeing the trial directory at the same path: Pier bind-mounts
+  each trial's verifier directory into its containers. With a remote daemon
+  ($DOCKER_HOST) the trials run in a directory under $DEEPSWE_SHARED_DIR, a
+  volume the daemon mounts at the same path; only what scoring reads is copied
+  to out_dir. Without $DEEPSWE_SHARED_DIR they run in out_dir/pier.
 
 A preflight checks all three before any task starts. DEEPSWE_TASKS (task
 names, comma-separated) runs a subset for trials; its result is incomplete.
@@ -45,6 +48,9 @@ KIMI_SHA256 = "17bbd64d3f652b4a2cefe708265829ef184df05af133330744667e809aded31a"
 # 2 CPUs and 8 GB for the agent and again for the verifier.
 N_CONCURRENT = 12
 PREFLIGHT_IMAGE = "ubuntu:24.04"
+# The vLLM image has no Docker client. The dockerd pod puts its own docker CLI and
+# compose plugin in this directory of the shared volume (rocOps: dockerd/deployment.yaml).
+DOCKER_CLI_DIR = "docker-cli"
 INFRA = ("Docker compose command failed", "429 Too Many Requests")
 DONE = ".perf-eval-complete"
 ADAPTER_DIR = Path(__file__).resolve().parent / "deepswe"
@@ -64,6 +70,22 @@ def check(cmd: list[str], what: str, **kw) -> str:
         # stdout last: the preflight container reports what failed there.
         raise SetupError(f"{what}: {(proc.stderr + proc.stdout).strip()[-500:]}")
     return proc.stdout.strip()
+
+
+def use_shared_docker_cli(shared: str | None, env: dict) -> None:
+    """Put the dockerd pod's docker CLI and compose plugin on PATH unless the host has docker.
+
+    The CLI finds plugins in <config dir>/cli-plugins, so DOCKER_CONFIG points at
+    the directory that holds the compose plugin.
+    """
+    if shutil.which("docker"):
+        return
+    cli = Path(shared or "") / DOCKER_CLI_DIR
+    if not shared or not (cli / "docker").is_file():
+        raise SetupError(f"no docker CLI on PATH or in {cli}, where the dockerd pod installs one")
+    env["PATH"] = f"{cli}{os.pathsep}{env.get('PATH', os.environ['PATH'])}"
+    env["DOCKER_CONFIG"] = str(cli / "config")
+    os.environ["PATH"], os.environ["DOCKER_CONFIG"] = env["PATH"], env["DOCKER_CONFIG"]
 
 
 def install_pier(cache: Path, env: dict) -> Path:
@@ -98,6 +120,15 @@ def host_ip() -> str:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.connect(("1.1.1.1", 53))
         return s.getsockname()[0]
+
+
+def archive_results(job_dir: Path, dest: Path) -> None:
+    """Keep what scoring reads, and nothing bulky, when trials ran outside out_dir."""
+    for pattern in ("*/result.json", "**/agent/kimi-summary.json"):
+        for src in job_dir.glob(pattern):
+            target = dest / src.relative_to(job_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
 
 
 def served_context(base_url: str, model: str) -> int:
@@ -193,14 +224,23 @@ def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
     """Set up, preflight, run every task with Pier, score. Returns
     (exit code, output lines, result, problems)."""
     subset = [t.strip() for t in os.environ.get("DEEPSWE_TASKS", "").split(",") if t.strip()]
-    jobs = out_dir / "pier"
+    shared = os.environ.get("DEEPSWE_SHARED_DIR")
+    jobs = (Path(shared) / f"deepswe-{os.environ.get('BUILDKITE_JOB_ID') or os.getpid()}"
+            if shared else out_dir / "pier")
     shutil.rmtree(jobs, ignore_errors=True)
     jobs.mkdir(parents=True)
     try:
-        if not shutil.which("docker"):
-            raise SetupError("no docker CLI: Pier runs every task through docker compose")
-        check(["docker", "compose", "version"], "docker compose v2")
+        return run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset)
+    finally:
+        if shared:
+            shutil.rmtree(jobs, ignore_errors=True)
+
+
+def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset):
+    try:
         cache.mkdir(parents=True, exist_ok=True)
+        use_shared_docker_cli(os.environ.get("DEEPSWE_SHARED_DIR"), env)
+        check(["docker", "compose", "version"], "docker compose v2")
         pier = install_pier(cache, env)
         tasks_dir = fetch_deepswe(cache)
         missing = [t for t in subset if not (tasks_dir / t / "task.toml").is_file()]
@@ -225,6 +265,8 @@ def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
            "--n-concurrent", str(N_CONCURRENT), "-o", str(jobs), "--job-name", "deepswe"]
     rc, lines = run_job(cmd, out_dir, {**env, "PYTHONPATH": str(ADAPTER_DIR)}, out_dir / "pier.log")
     result, problems = score(jobs / "deepswe", len(subset) or DEEPSWE_TASKS)
+    if jobs != out_dir / "pier":
+        archive_results(jobs / "deepswe", out_dir / "pier" / "deepswe")
     if subset:
         problems.insert(0, f"DEEPSWE_TASKS ran {len(subset)} of {DEEPSWE_TASKS} tasks")
     result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, kimi_code=KIMI_VERSION, n_concurrent=N_CONCURRENT)

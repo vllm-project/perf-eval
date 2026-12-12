@@ -399,6 +399,97 @@ def test_kvv_steps():
                                  g.BEAM_ANSWERS_DOWNLOAD.format(key="k-gen"), gen["commands"][-1]]
 
 
+def _k8s(step):
+    return step["plugins"][0]["kubernetes"]
+
+
+def _job_env(step):
+    return {e["name"]: e for e in _k8s(step)["podSpecPatch"]["containers"][0]["env"]}
+
+
+def _kvv_steps(steps, profiles=None, gpu="MI355X", **pins):
+    data = {"name": "k", "gpu": gpu, "num_gpus": 8, "kvv": {"steps": steps}}
+    with build_env(**pins):
+        return g.make_steps("workloads/k.yaml", data, profiles or g.load_profiles())
+
+
+def test_deepswe_step_points_at_the_shared_docker_daemon():
+    ocr, deepswe = _kvv_steps({"ocr": ["ocrbench_thinking_effort:max"], "deepswe": ["deepswe"]})
+    profile = g.load_profiles()["MI355X"]
+    env = _job_env(deepswe)
+    assert env["DOCKER_HOST"]["value"] == profile["docker_host"]
+    assert env["DOCKER_HOST"]["value"].startswith("tcp://")
+    assert env["DEEPSWE_SHARED_DIR"]["value"] == profile["docker_shared_dir"]
+    assert not _job_env(ocr).keys() & {"DOCKER_HOST", "DEEPSWE_SHARED_DIR"}
+    (one,) = _kvv_steps({"all": ["ocrbench_thinking_effort:max", "deepswe"]})
+    assert "DOCKER_HOST" in _job_env(one)
+
+
+def test_deepswe_step_adds_no_sidecar_privilege_or_user_namespace():
+    """The daemon is a separate pod; the GPU pod stays as it is for every workload."""
+    (plain,) = _kvv_steps({"ocr": ["ocrbench_thinking_effort:max"]})
+    (step,) = _kvv_steps({"deepswe": ["deepswe"]})
+    plain, k8s = _k8s(plain), _k8s(step)
+    assert "sidecars" not in k8s
+    spec = k8s["podSpecPatch"]
+    assert "hostUsers" not in spec
+    assert spec["containers"][0]["resources"]["limits"]["amd.com/gpu"] == 8
+    assert spec["volumes"] == plain["podSpecPatch"]["volumes"]
+    assert spec["containers"][0]["volumeMounts"] == plain["podSpecPatch"]["containers"][0]["volumeMounts"]
+    for c in spec["containers"]:
+        context = c.get("securityContext", {})
+        assert not context.get("privileged")
+        assert "procMount" not in context
+
+
+def test_only_the_deepswe_step_gets_docker_settings():
+    """kimi_k3_1_pro_kvv-mi355x's deepswe step gets them; no other step does."""
+    profiles = g.load_profiles()
+    found = False
+    with build_env():
+        for workload in g.load_workloads():
+            kvv = (workload["data"].get("kvv") or {}).get("steps") or {}
+            for step in g.make_steps(workload["path"], workload["data"], profiles):
+                plugins = step.get("plugins") or [{}]
+                containers = plugins[0].get("kubernetes", {}).get("podSpecPatch", {}).get("containers", [])
+                names = {e["name"] for c in containers for e in c.get("env", [])}
+                kvv_step = step.get("env", {}).get("KVV_STEP")
+                jobs = kvv[kvv_step] if kvv_step else [j for js in kvv.values() for j in js]
+                if "deepswe" in jobs:
+                    assert "DOCKER_HOST" in names
+                    found = True
+                else:
+                    assert not names & {"DOCKER_HOST", "DEEPSWE_SHARED_DIR"}, step["label"]
+    assert found
+
+
+def test_deepswe_needs_a_docker_host_and_shared_dir_on_the_profile():
+    for key in ("docker_host", "docker_shared_dir"):
+        profiles = g.load_profiles()
+        del profiles["MI355X"][key]
+        try:
+            _kvv_steps({"deepswe": ["deepswe"]}, profiles)
+        except SystemExit as e:
+            assert key in str(e)
+            continue
+        raise AssertionError(f"expected SystemExit without {key}")
+
+
+def test_deepswe_is_rejected_on_a_profile_with_no_daemon():
+    try:
+        _kvv_steps({"deepswe": ["deepswe"]}, gpu="H200")
+    except SystemExit as e:
+        assert "docker_host" in str(e)
+        return
+    raise AssertionError("expected SystemExit")
+
+
+def test_docker_settings_on_a_skipped_step_are_not_attached():
+    (step,) = _kvv_steps({"deepswe": ["deepswe"]}, VLLM_IMAGE_CUDA="myrepo/vllm:pin")
+    assert step["skip"].startswith("no ROCM")
+    assert "plugins" not in step
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
@@ -406,7 +497,7 @@ def main():
         try:
             t()
             print(f"ok   {t.__name__}")
-        except AssertionError as e:
+        except (AssertionError, SystemExit) as e:
             failed += 1
             print(f"FAIL {t.__name__}: {e}")
     print(f"\n{len(tests) - failed}/{len(tests)} passed")

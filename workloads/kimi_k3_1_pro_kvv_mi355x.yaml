@@ -38,7 +38,10 @@ vllm:
 kvv:
   ref: 2919593206c7370dfa71463f274795527bd7ca48
   # run_eval.sh all's order, then DeepSWE, with BEAM last: its judge replaces
-  # the server. DeepSWE runs on Pier, not run_eval.sh (see lib/run_deepswe.py).
+  # the server. DeepSWE runs on Pier, not run_eval.sh (see lib/run_deepswe.py),
+  # which needs Docker. Job pods have none, so the deepswe step is pointed at
+  # the profile's shared Docker daemon. Its server binds port 443 (root or
+  # CAP_NET_BIND_SERVICE), so only one such step can run per host.
   steps:
     ocrbench: [ocrbench_thinking_effort:max]
     mmmu_pro: [MMMU_pro_thinking_effort:max]

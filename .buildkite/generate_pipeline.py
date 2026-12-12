@@ -390,12 +390,45 @@ def make_step(path, data, profiles):
     return step
 
 
+DEEPSWE_JOB = "deepswe"
+
+
+def add_deepswe_docker(step, path, data, profiles):
+    """Point a DeepSWE step at the shared Docker daemon.
+
+    DeepSWE runs every task as a compose project, so it needs a Docker daemon;
+    job pods have none. The GPU profile names a shared one (``docker_host``,
+    rocOps: manifests/buildkite-vllm/dockerd) and the volume it shares with the
+    job pod (``docker_shared_dir``): Pier bind-mounts trial directories, and the
+    daemon resolves those paths in its own filesystem.
+    """
+    if step.get("skip"):
+        return
+    gpu = data["gpu"]
+    profile = profiles[gpu]
+    docker_host, shared_dir = profile.get("docker_host"), profile.get("docker_shared_dir")
+    if not (docker_host and shared_dir):
+        sys.exit(f"{path}: kvv job deepswe needs docker_host and docker_shared_dir on the {gpu} profile")
+    plugins = step.get("plugins") or []
+    patch = plugins[0]["kubernetes"].get("podSpecPatch") if plugins else None
+    job = next((c for c in (patch or {}).get("containers") or [] if c.get("name") == "container-0"), None)
+    if job is None:
+        sys.exit(f"{path}: kvv job deepswe needs the container-0 job container (a Kubernetes plugin step)")
+    job.setdefault("env", []).extend([
+        {"name": "DOCKER_HOST", "value": docker_host},
+        {"name": "DEEPSWE_SHARED_DIR", "value": shared_dir},
+    ])
+
+
 def make_steps(path, data, profiles):
     """A workload's steps: one, or one per kvv step, which run.sh runs with
-    KVV_STEP set to its name, so that each fits a CI pod's deadline."""
+    KVV_STEP set to its name, so that each fits a CI pod's deadline. Only a
+    step that runs kvv job deepswe gets the shared Docker daemon."""
     step = make_step(path, data, profiles)
     kvv = (data.get("kvv") or {}).get("steps") or {}
     if len(kvv) < 2:
+        if any(DEEPSWE_JOB in jobs for jobs in kvv.values()):
+            add_deepswe_docker(step, path, data, profiles)
         return [step]
     stem = os.path.basename(path).removesuffix(".yaml")
     gen = next((name for name, jobs in kvv.items() if "beam_generate" in jobs), None)
@@ -414,6 +447,8 @@ def make_steps(path, data, profiles):
                 sys.exit(f"{path}: kvv job beam_judge has no beam_generate step")
             s["depends_on"] = [{"step": f"{stem}-{gen}", "allow_failure": True}]
             s["commands"].insert(-1, BEAM_ANSWERS_DOWNLOAD.format(key=f"{stem}-{gen}"))
+        if DEEPSWE_JOB in jobs:
+            add_deepswe_docker(s, path, data, profiles)
         steps.append(s)
     return steps
 

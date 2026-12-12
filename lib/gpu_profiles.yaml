@@ -53,3 +53,8 @@ MI355X:
     OMP_NUM_THREADS: 1
   # See MI300X — HF cache defaults to an emptyDir-backed container path; override
   # the volume source per-cluster with MI355X_HF_CACHE_VOLUME.
+  # Docker for jobs that run containers (KVV's deepswe): a shared, unprivileged,
+  # GPU-less daemon (rocOps: pit2-k0s-cluster-new/manifests/buildkite-vllm/dockerd).
+  # docker_shared_dir is a volume both it and the job pod mount at this path.
+  docker_host: tcp://dockerd.buildkite-vllm.svc:2375
+  docker_shared_dir: /home/buildkite-agent/huggingface
