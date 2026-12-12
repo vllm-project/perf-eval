@@ -123,9 +123,12 @@ def host_ip() -> str:
 
 
 def archive_results(job_dir: Path, dest: Path) -> None:
-    """Keep what scoring reads, and nothing bulky, when trials ran outside out_dir."""
-    for pattern in ("*/result.json", "**/agent/kimi-summary.json"):
+    """Keep what scoring reads, and each trial's logs, when trials ran outside out_dir."""
+    for pattern in ("*/result.json", "*/trial.log", "*/exception.txt", "**/agent/kimi-summary.json",
+                    "**/agent/kimi.jsonl", "**/agent/kimi.stderr", "**/agent/kimi-logs/**/*", "**/verifier/*"):
         for src in job_dir.glob(pattern):
+            if not src.is_file():
+                continue
             target = dest / src.relative_to(job_dir)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, target)
