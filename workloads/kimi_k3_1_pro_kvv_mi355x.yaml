@@ -15,7 +15,9 @@ timeout_in_minutes: 1440
 # costs the whole step again.
 retry:
   automatic:
+    # A lost agent; a timeout also exits -1, but with signal_reason cancel.
     - exit_status: -1
+      signal_reason: none
       limit: 2
 
 vllm:
