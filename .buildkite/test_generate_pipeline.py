@@ -423,6 +423,8 @@ def test_deepswe_step_points_at_the_shared_docker_daemon():
     assert not _job_env(ocr).keys() & {"DOCKER_HOST", "DEEPSWE_SHARED_DIR"}
     (one,) = _kvv_steps({"all": ["ocrbench_thinking_effort:max", "deepswe"]})
     assert "DOCKER_HOST" in _job_env(one)
+    shards = _kvv_steps({f"d{i}": [f"deepswe_{i}of3"] for i in (1, 2, 3)})
+    assert all("DOCKER_HOST" in _job_env(s) for s in shards)
 
 
 def test_deepswe_step_adds_no_sidecar_privilege_or_user_namespace():
@@ -455,7 +457,7 @@ def test_only_the_deepswe_step_gets_docker_settings():
                 names = {e["name"] for c in containers for e in c.get("env", [])}
                 kvv_step = step.get("env", {}).get("KVV_STEP")
                 jobs = kvv[kvv_step] if kvv_step else [j for js in kvv.values() for j in js]
-                if "deepswe" in jobs:
+                if any(job.startswith("deepswe") for job in jobs):
                     assert "DOCKER_HOST" in names
                     found = True
                 else:

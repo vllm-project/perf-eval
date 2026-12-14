@@ -41,14 +41,17 @@ kvv:
   ref: 2919593206c7370dfa71463f274795527bd7ca48
   # run_eval.sh all's order, then DeepSWE, with BEAM last: its judge replaces
   # the server. DeepSWE runs on Pier, not run_eval.sh (see lib/run_deepswe.py),
-  # which needs Docker. Job pods have none, so the deepswe step is pointed at
-  # the profile's shared Docker daemon. Its server binds port 443 (root or
-  # CAP_NET_BIND_SERVICE), so only one such step can run per host.
+  # which needs Docker. Job pods have none, so the deepswe steps are pointed at
+  # the profile's shared Docker daemon, and their servers bind port 443 (root or
+  # CAP_NET_BIND_SERVICE). All 113 tasks take one node longer than a step may
+  # run, so DeepSWE is three shards, each its own step.
   steps:
     ocrbench: [ocrbench_thinking_effort:max]
     mmmu_pro: [MMMU_pro_thinking_effort:max]
     toolcall: [toolcall_thinking_effort:max]
-    deepswe: [deepswe]
+    deepswe_1: [deepswe_1of3]
+    deepswe_2: [deepswe_2of3]
+    deepswe_3: [deepswe_3of3]
     beam_generate: [beam_generate]
     beam_judge: [beam_judge]
   # Served as kimi-k2.6, the name run_eval.sh's beam_judge asks for. BEAM reads

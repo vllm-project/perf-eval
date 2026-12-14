@@ -8,7 +8,8 @@ https://github.com/MoonshotAI/Kimi-Vendor-Verifier at <ref>. <out_dir> gets the
 job's log and outputs, a summary.json and, if it has a score, a
 results_<ts>.json for ingest.py; <out_dir>/../kvv-summary.md gets a row for the
 build annotation. Exits non-zero if the job failed or its result is incomplete.
-The `deepswe` job is not a run_eval.sh job; run_deepswe.py runs it on Pier.
+The `deepswe` job, or its shard `deepswe_<i>of<n>`, is not a run_eval.sh job;
+run_deepswe.py runs it on Pier.
 
 beam_judge judges the answers beam_generate saved in
 <out_dir>/../kvv-beam_generate/; run.sh serves the judge at <base_url>.
@@ -241,14 +242,15 @@ def main() -> None:
     if not shutil.which("uv"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
     log(f"{job}: model={model} kvv={ref}")
-    if job == "deepswe":
+    if deepswe := re.fullmatch(r"deepswe(?:_(\d+)of(\d+))?", job):
         # Not a run_eval.sh job: KVV runs DeepSWE on Pier (see run_deepswe.py).
         import run_deepswe
         # perf-eval's venv is active in CI; Pier must use its own.
         env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "CONDA_PREFIX")}
         start = time.monotonic()
+        shard = (int(deepswe[1]), int(deepswe[2])) if deepswe[1] else (1, 1)
         rc, lines, result, problems = run_deepswe.run(model, base_url, out_dir, cache / "deepswe",
-                                                      env, run_job)
+                                                      env, run_job, shard)
         minutes = (time.monotonic() - start) / 60
     else:
         root = fetch_kvv(ref, cache)

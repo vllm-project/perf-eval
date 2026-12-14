@@ -18,8 +18,9 @@ and an egress proxy), so the job needs a Docker daemon with compose v2, and:
   volume the daemon mounts at the same path; only what scoring reads is copied
   to out_dir. Without $DEEPSWE_SHARED_DIR they run in out_dir/pier.
 
-A preflight checks all three before any task starts. DEEPSWE_TASKS (task
-names, comma-separated) runs a subset for trials; its result is incomplete.
+A preflight checks all three before any task starts. The kvv job
+deepswe_<i>of<n> runs shard i of n: every n-th task from the i-th. DEEPSWE_TASKS
+(task names, comma-separated) runs a subset for trials; its result is incomplete.
 """
 
 from __future__ import annotations
@@ -45,9 +46,12 @@ DEEPSWE_TASKS = 113
 # Moonshot publishes no checksum; this is the binary the n12 trials ran.
 KIMI_VERSION = "0.29.1"
 KIMI_SHA256 = "17bbd64d3f652b4a2cefe708265829ef184df05af133330744667e809aded31a"
-# KVV doesn't say; the InferenceX reference run used 12. Each task takes up to
-# 2 CPUs and 8 GB for the agent and again for the verifier.
-N_CONCURRENT = 12
+# Per job. KVV doesn't say; above about 20, Kimi-K3.1-Pro's conversations at
+# effort max overflow one MI355X node's KV cache. A full run at 16 takes longer
+# than perf-eval's 5-hour step limit, so workloads split it into shards
+# (deepswe_<i>of<n>), each its own step. Each task takes up to 2 CPUs and 8 GB
+# for the agent and again for the verifier.
+N_CONCURRENT = 16
 PREFLIGHT_IMAGE = "ubuntu:24.04"
 # The vLLM image has no Docker client. The dockerd pod puts its own docker CLI and
 # compose plugin in this directory of the shared volume (rocOps: dockerd/deployment.yaml).
@@ -224,9 +228,9 @@ def score(job_dir: Path, expected: int) -> tuple[dict, list[str]]:
 
 
 def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
-        run_job) -> tuple[int, list[str], dict, list[str]]:
-    """Set up, preflight, run every task with Pier, score. Returns
-    (exit code, output lines, result, problems)."""
+        run_job, shard: tuple[int, int] = (1, 1)) -> tuple[int, list[str], dict, list[str]]:
+    """Set up, preflight, run shard (i, n)'s tasks, every n-th from the i-th,
+    with Pier, score. Returns (exit code, output lines, result, problems)."""
     subset = [t.strip() for t in os.environ.get("DEEPSWE_TASKS", "").split(",") if t.strip()]
     shared = os.environ.get("DEEPSWE_SHARED_DIR")
     jobs = (Path(shared) / f"deepswe-{os.environ.get('BUILDKITE_JOB_ID') or os.getpid()}"
@@ -247,14 +251,14 @@ def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
     if shared:
         threading.Thread(target=heartbeat, daemon=True).start()
     try:
-        return run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset)
+        return run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shard)
     finally:
         done.set()
         if shared:
             shutil.rmtree(jobs, ignore_errors=True)
 
 
-def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset):
+def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shard):
     try:
         cache.mkdir(parents=True, exist_ok=True)
         use_shared_docker_cli(os.environ.get("DEEPSWE_SHARED_DIR"), env)
@@ -264,6 +268,10 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset):
         missing = [t for t in subset if not (tasks_dir / t / "task.toml").is_file()]
         if missing:
             raise SetupError(f"DEEPSWE_TASKS names unknown tasks: {', '.join(missing)}")
+        i, n = shard
+        if not 1 <= i <= n:
+            raise SetupError(f"no shard {i} of {n}")
+        tasks = (subset or sorted(p.parent.name for p in tasks_dir.glob("*/task.toml")))[i - 1::n]
         port = urllib.parse.urlparse(base_url).port
         max_len = served_context(base_url, model)
         host = host_ip()
@@ -274,20 +282,21 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset):
 
     api = f"http://{host}:{port}/v1"
     log(f"pier {PIER_VERSION}, deep-swe {DEEPSWE_SHA[:12]}, kimi-code {KIMI_VERSION}, "
-        f"{len(subset) or DEEPSWE_TASKS} tasks at {N_CONCURRENT} concurrent, model at {api}")
-    inc = [a for t in subset for a in ("-i", t)]
+        f"{len(tasks)} tasks (shard {i} of {n}) at {N_CONCURRENT} concurrent, model at {api}")
+    inc = [a for t in tasks for a in ("-i", t)] if subset or n > 1 else []
     cmd = [str(pier), "run", "-p", str(tasks_dir), *inc,
            "--agent-import-path", "kimi_code_agent:KimiCode",
            "--ak", f"base_url={api}", "--ak", f"model={model}", "--ak", f"max_context_size={max_len}",
            "--ak", f"kimi_version={KIMI_VERSION}", "--ak", f"kimi_sha256={KIMI_SHA256}",
            "--n-concurrent", str(N_CONCURRENT), "-o", str(jobs), "--job-name", "deepswe"]
     rc, lines = run_job(cmd, out_dir, {**env, "PYTHONPATH": str(ADAPTER_DIR)}, out_dir / "pier.log")
-    result, problems = score(jobs / "deepswe", len(subset) or DEEPSWE_TASKS)
+    result, problems = score(jobs / "deepswe", len(tasks))
     if jobs != out_dir / "pier":
         archive_results(jobs / "deepswe", out_dir / "pier" / "deepswe")
     if subset:
         problems.insert(0, f"DEEPSWE_TASKS ran {len(subset)} of {DEEPSWE_TASKS} tasks")
-    result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, kimi_code=KIMI_VERSION, n_concurrent=N_CONCURRENT)
+    result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, kimi_code=KIMI_VERSION, n_concurrent=N_CONCURRENT,
+                  shard=f"{i}/{n}")
     return rc, lines, result, problems
 
 

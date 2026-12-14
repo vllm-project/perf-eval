@@ -62,7 +62,8 @@ def test_emits_server_startup_timeout(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     ("jobs", "port"),
-    [(["ocrbench_thinking_effort:max"], "''"), (["ocrbench_thinking_effort:max", "deepswe"], "443")],
+    [(["ocrbench_thinking_effort:max"], "''"), (["ocrbench_thinking_effort:max", "deepswe"], "443"),
+     (["deepswe_2of3"], "443")],
 )
 def test_deepswe_fixes_server_port(tmp_path, capsys, jobs, port):
     """Pier's proxy reaches the server only on 443; other workloads pick a port."""

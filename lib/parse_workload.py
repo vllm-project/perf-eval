@@ -540,10 +540,11 @@ def bfcl_tsv(bfcl: dict) -> str:
 
 # run_eval.sh jobs (Kimi-Vendor-Verifier); `<job>:<effort>` for the effort jobs.
 # `all` is excluded: it stops at the first failing job. `deepswe` is KVV's
-# agent benchmark, which runs on Pier rather than run_eval.sh.
+# agent benchmark, which runs on Pier rather than run_eval.sh; `deepswe_<i>of<n>`
+# runs its i-th of n shards.
 KVV_JOB = re.compile(
     r"beam_(generate|judge)|(ocrbench|MMMU_pro|AIME)_(non_)?thinking|toolcall_thinking"
-    r"|(ocrbench|MMMU_pro|toolcall)_thinking_effort:(none|low|high|max)|deepswe"
+    r"|(ocrbench|MMMU_pro|toolcall)_thinking_effort:(none|low|high|max)|deepswe(_[1-9]of[1-9])?"
 )
 # The judge model name run_eval.sh's beam_judge asks for.
 KVV_JUDGE_NAME = "kimi-k2.6"
@@ -706,7 +707,7 @@ def main(path: str) -> None:
     emit("BFCL_TSV", bfcl_tsv(bfcl) if bfcl else "")
     emit("KVV_REF", kvv.get("ref", ""))
     emit("KVV_JOBS", " ".join(kvv_jobs))
-    emit("SERVER_PORT", DEEPSWE_SERVER_PORT if "deepswe" in kvv_jobs else "")
+    emit("SERVER_PORT", DEEPSWE_SERVER_PORT if any(j.startswith("deepswe") for j in kvv_jobs) else "")
     emit("KVV_JUDGE_MODEL", judge.get("model", ""))
     emit("KVV_JUDGE_NAME", KVV_JUDGE_NAME if judge else "")
     emit("KVV_JUDGE_SERVE_ARGS", judge_serve_args)
