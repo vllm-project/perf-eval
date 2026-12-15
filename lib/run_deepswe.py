@@ -42,6 +42,10 @@ PIER_VERSION = "0.3.1"
 DEEPSWE_REPO = "datacurve-ai/deep-swe"
 DEEPSWE_SHA = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
 DEEPSWE_TASKS = 113
+# The tasks' images, copied with the same digests from public.ecr.aws, whose
+# anonymous pull limit the cluster exceeds. A new DEEPSWE_SHA needs its images
+# copied there too.
+IMAGE_MIRROR = ("public.ecr.aws/d3j8x8q7/swe-bench-202605:", "rocm/vllm-dev:deepswe-")
 # KVV requires kimi-code >= 0.29.0; 0.29.0 drops vLLM's `reasoning` field.
 # Moonshot publishes no checksum; this is the binary the n12 trials ran.
 KIMI_VERSION = "0.29.1"
@@ -93,6 +97,21 @@ def use_shared_docker_cli(shared: str | None, env: dict) -> None:
     os.environ["PATH"], os.environ["DOCKER_CONFIG"] = env["PATH"], env["DOCKER_CONFIG"]
 
 
+def use_docker_hub_login(cache: Path, env: dict) -> None:
+    """Pull with the cluster's Docker Hub credentials ($DEEPSWE_DOCKER_AUTH, a
+    docker config.json), in a config directory that keeps the CLI's plugins."""
+    auth = os.environ.get("DEEPSWE_DOCKER_AUTH")
+    if not auth:
+        return
+    config = cache / "docker-config"
+    config.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(auth, config / "config.json")
+    plugins = Path(env.get("DOCKER_CONFIG") or Path.home() / ".docker") / "cli-plugins"
+    if plugins.is_dir() and not (config / "cli-plugins").exists():
+        (config / "cli-plugins").symlink_to(plugins)
+    env["DOCKER_CONFIG"] = os.environ["DOCKER_CONFIG"] = str(config)
+
+
 def install_pier(cache: Path, env: dict) -> Path:
     """Pier in its own Python 3.12 (uv tool), under the cache; returns the pier binary."""
     home = cache / f"pier-{PIER_VERSION}"
@@ -112,6 +131,8 @@ def fetch_deepswe(cache: Path) -> Path:
         shutil.rmtree(root, ignore_errors=True)
         check(["git", "clone", "-q", f"https://github.com/{DEEPSWE_REPO}.git", str(root)], "cloning deep-swe")
         check(["git", "-C", str(root), "checkout", "-q", DEEPSWE_SHA], "checking out deep-swe")
+        for toml in root.glob("tasks/*/task.toml"):
+            toml.write_text(toml.read_text().replace(*IMAGE_MIRROR))
         (root / DONE).write_text(DEEPSWE_SHA + "\n")
     tasks = root / "tasks"
     n = len(list(tasks.glob("*/task.toml")))
@@ -262,6 +283,7 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
     try:
         cache.mkdir(parents=True, exist_ok=True)
         use_shared_docker_cli(os.environ.get("DEEPSWE_SHARED_DIR"), env)
+        use_docker_hub_login(cache, env)
         check(["docker", "compose", "version"], "docker compose v2")
         pier = install_pier(cache, env)
         tasks_dir = fetch_deepswe(cache)

@@ -400,7 +400,8 @@ def add_deepswe_docker(step, path, data, profiles):
     job pods have none. The GPU profile names a shared one (``docker_host``,
     rocOps: manifests/buildkite-vllm/dockerd) and the volume it shares with the
     job pod (``docker_shared_dir``): Pier bind-mounts trial directories, and the
-    daemon resolves those paths in its own filesystem.
+    daemon resolves those paths in its own filesystem. The task images are pulled
+    from their Docker Hub mirror with the pod's own image pull credentials.
     """
     if step.get("skip"):
         return
@@ -417,7 +418,13 @@ def add_deepswe_docker(step, path, data, profiles):
     job.setdefault("env", []).extend([
         {"name": "DOCKER_HOST", "value": docker_host},
         {"name": "DEEPSWE_SHARED_DIR", "value": shared_dir},
+        {"name": "DEEPSWE_DOCKER_AUTH", "value": "/docker-hub-auth/config.json"},
     ])
+    job.setdefault("volumeMounts", []).append(
+        {"name": "docker-hub-auth", "mountPath": "/docker-hub-auth", "readOnly": True})
+    patch.setdefault("volumes", []).append({"name": "docker-hub-auth", "secret": {
+        "secretName": patch["imagePullSecrets"][0]["name"],
+        "items": [{"key": ".dockerconfigjson", "path": "config.json"}]}})
 
 
 def make_steps(path, data, profiles):
