@@ -183,6 +183,6 @@ if [[ -f "${RESULTS_DIR}/kvv-summary.md" ]] && command -v buildkite-agent >/dev/
   { echo "**${WORKLOAD_NAME}**: Kimi Vendor Verifier @ ${WORKLOAD_KVV_REF:0:12}"; echo
     cat "${RESULTS_DIR}/kvv-summary.md"; } |
     buildkite-agent annotate --style "$([[ ${#kvv_failed[@]} -eq 0 ]] && echo success || echo error)" \
-      --context "kvv-${WORKLOAD_NAME}${KVV_STEP:+-${KVV_STEP}}" || true
+      --context "kvv-${WORKLOAD_NAME}${KVV_STEP:+-${KVV_STEP}}${DEEPSWE_SHARD:+-${DEEPSWE_SHARD}}" || true
 fi
 [[ ${#kvv_failed[@]} -eq 0 ]] || { echo "kvv jobs failed: ${kvv_failed[*]}" >&2; exit 1; }

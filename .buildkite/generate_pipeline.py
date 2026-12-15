@@ -391,18 +391,14 @@ def make_step(path, data, profiles):
 
 
 DEEPSWE_JOB = "deepswe"
+# All of DeepSWE takes one node longer than a step may run (5 hours).
+DEEPSWE_SHARDS = 3
 
 
 def add_deepswe_docker(step, path, data, profiles):
-    """Point a DeepSWE step at the shared Docker daemon.
-
-    DeepSWE runs every task as a compose project, so it needs a Docker daemon;
-    job pods have none. The GPU profile names a shared one (``docker_host``,
-    rocOps: manifests/buildkite-vllm/dockerd) and the volume it shares with the
-    job pod (``docker_shared_dir``): Pier bind-mounts trial directories, and the
-    daemon resolves those paths in its own filesystem. The task images are pulled
-    from their Docker Hub mirror with the pod's own image pull credentials.
-    """
+    """Point a DeepSWE step at the profile's shared Docker daemon, the volume it
+    shares with the job pod for Pier's bind mounts, and the pod's image pull
+    credentials for the task images' Docker Hub mirror."""
     if step.get("skip"):
         return
     gpu = data["gpu"]
@@ -429,22 +425,24 @@ def add_deepswe_docker(step, path, data, profiles):
 
 def make_steps(path, data, profiles):
     """A workload's steps: one, or one per kvv step, which run.sh runs with
-    KVV_STEP set to its name, so that each fits a CI pod's deadline. Only a
-    step that runs kvv job deepswe, or a shard of it, gets the shared Docker
-    daemon."""
+    KVV_STEP set to its name, so that each fits a CI pod's deadline. A deepswe
+    step runs as DEEPSWE_SHARDS steps, with DEEPSWE_SHARD set."""
     step = make_step(path, data, profiles)
     kvv = (data.get("kvv") or {}).get("steps") or {}
-    if len(kvv) < 2:
-        if any(job.startswith(DEEPSWE_JOB) for jobs in kvv.values() for job in jobs):
-            add_deepswe_docker(step, path, data, profiles)
+    if len(kvv) < 2 and not any(DEEPSWE_JOB in jobs for jobs in kvv.values()):
         return [step]
     stem = os.path.basename(path).removesuffix(".yaml")
     gen = next((name for name, jobs in kvv.items() if "beam_generate" in jobs), None)
     steps = []
-    for name, jobs in kvv.items():
+    for name, jobs, shard in ((n, j, i) for n, j in kvv.items()
+                              for i in (range(1, DEEPSWE_SHARDS + 1) if DEEPSWE_JOB in j else [0])):
         s = copy.deepcopy(step)
         s.update(label=f"{s['label']}: {name}", key=f"{stem}-{name}")
         s["env"] = {**s.get("env", {}), "KVV_STEP": name}
+        if shard:
+            s.update(label=f"{s['label']} {shard}/{DEEPSWE_SHARDS}", key=f"{stem}-{name}-{shard}")
+            s["env"]["DEEPSWE_SHARD"] = f"{shard}of{DEEPSWE_SHARDS}"
+            add_deepswe_docker(s, path, data, profiles)
         if jobs == ["beam_judge"]:
             # Runs even if beam_generate's step failed. That step fails when
             # any request failed all retries, but run_eval.sh still exits 0
@@ -455,8 +453,6 @@ def make_steps(path, data, profiles):
                 sys.exit(f"{path}: kvv job beam_judge has no beam_generate step")
             s["depends_on"] = [{"step": f"{stem}-{gen}", "allow_failure": True}]
             s["commands"].insert(-1, BEAM_ANSWERS_DOWNLOAD.format(key=f"{stem}-{gen}"))
-        if any(job.startswith(DEEPSWE_JOB) for job in jobs):
-            add_deepswe_docker(s, path, data, profiles)
         steps.append(s)
     return steps
 

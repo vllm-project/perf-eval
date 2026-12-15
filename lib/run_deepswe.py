@@ -18,9 +18,8 @@ and an egress proxy), so the job needs a Docker daemon with compose v2, and:
   volume the daemon mounts at the same path; only what scoring reads is copied
   to out_dir. Without $DEEPSWE_SHARED_DIR they run in out_dir/pier.
 
-A preflight checks all three before any task starts. The kvv job
-deepswe_<i>of<n> runs shard i of n: every n-th task from the i-th. DEEPSWE_TASKS
-(task names, comma-separated) runs a subset for trials; its result is incomplete.
+A preflight checks all three before any task starts. Job deepswe_<i>of<n> runs
+every n-th task from the i-th. DEEPSWE_TASKS=a,b runs a subset, reported incomplete.
 """
 
 from __future__ import annotations
@@ -42,19 +41,15 @@ PIER_VERSION = "0.3.1"
 DEEPSWE_REPO = "datacurve-ai/deep-swe"
 DEEPSWE_SHA = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
 DEEPSWE_TASKS = 113
-# The tasks' images, copied with the same digests from public.ecr.aws, whose
-# anonymous pull limit the cluster exceeds. A new DEEPSWE_SHA needs its images
-# copied there too.
+# A same-digest copy: the cluster exceeds public.ecr.aws's anonymous pull limit.
+# A new DEEPSWE_SHA needs its images copied too.
 IMAGE_MIRROR = ("public.ecr.aws/d3j8x8q7/swe-bench-202605:", "rocm/vllm-dev:deepswe-")
 # KVV requires kimi-code >= 0.29.0; 0.29.0 drops vLLM's `reasoning` field.
 # Moonshot publishes no checksum; this is the binary the n12 trials ran.
 KIMI_VERSION = "0.29.1"
 KIMI_SHA256 = "17bbd64d3f652b4a2cefe708265829ef184df05af133330744667e809aded31a"
-# Per job. KVV doesn't say; above about 20, Kimi-K3.1-Pro's conversations at
-# effort max overflow one MI355X node's KV cache. A full run at 16 takes longer
-# than perf-eval's 5-hour step limit, so workloads split it into shards
-# (deepswe_<i>of<n>), each its own step. Each task takes up to 2 CPUs and 8 GB
-# for the agent and again for the verifier.
+# Per job. KVV doesn't say; above about 20, Kimi-K3.1-Pro at effort max overflows
+# an MI355X node's KV cache. Tasks take up to 2 CPUs and 8 GB, as do verifiers.
 N_CONCURRENT = 16
 PREFLIGHT_IMAGE = "ubuntu:24.04"
 # The vLLM image has no Docker client. The dockerd pod puts its own docker CLI and
@@ -258,8 +253,7 @@ def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
             if shared else out_dir / "pier")
     shutil.rmtree(jobs, ignore_errors=True)
     jobs.mkdir(parents=True)
-    # The shared volume's cleaner removes deepswe-* directories not modified
-    # for about 5 minutes, which is how a cancelled job's trials go away.
+    # The shared volume's cleaner removes deepswe-* directories idle ~5 minutes.
     done = threading.Event()
 
     def heartbeat():
