@@ -199,7 +199,8 @@ def minutes(timing: dict | None) -> float | None:
 def score(job_dir: Path, expected: int) -> tuple[dict, list[str]]:
     """Resolve rate over the job's trials, as InferenceX's score_jobs.py: a task
     is resolved when its verifier reward is 1 (every fail-to-pass and
-    pass-to-pass test passes); a trial without a reward counts as unresolved."""
+    pass-to-pass test passes); a trial without a reward counts as unresolved
+    and, unless its verifier timed out, is a problem."""
     tasks, no_result = {}, {}
     for path in sorted(job_dir.glob("*/result.json")):
         r = json.loads(path.read_text())
@@ -221,7 +222,7 @@ def score(job_dir: Path, expected: int) -> tuple[dict, list[str]]:
             "agent_minutes": minutes(r.get("agent_execution")),
             "exception": exception, **summary,
         }
-        if "reward" not in rewards:
+        if "reward" not in rewards and (e or {}).get("exception_type") != "VerifierTimeoutError":
             no_result[task] = exception or "no verifier result"
     n = len(tasks)
     resolved = sum(1 for t in tasks.values() if t["reward"] == 1)
