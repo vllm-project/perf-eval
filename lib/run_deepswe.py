@@ -28,6 +28,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -243,6 +244,25 @@ def score(job_dir: Path, expected: int) -> tuple[dict, list[str]]:
     return result, problems
 
 
+def remove_containers(jobs: Path) -> None:
+    """Force-remove the containers bind-mounting from jobs, and their compose networks.
+    Pier's own teardown gives each container 10 s, more than a cancelled step has."""
+    def docker(*args: str) -> list[str]:
+        out = subprocess.run(["docker", *args], capture_output=True, text=True).stdout
+        return [line for line in out.splitlines() if line]
+
+    fmt = '{{.Id}}|{{index .Config.Labels "com.docker.compose.project"}}|{{range .Mounts}}{{.Source}} {{end}}'
+    ids = docker("ps", "-aq")
+    ours = [r for r in (line.split("|") for line in (docker("inspect", "--format", fmt, *ids) if ids else []))
+            if any(s.startswith(f"{jobs}/") for s in r[2].split())]
+    if ours:
+        docker("rm", "-f", *(r[0] for r in ours))
+    for project in {r[1] for r in ours if r[1]}:
+        nets = docker("network", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}")
+        if nets:
+            docker("network", "rm", *nets)
+
+
 def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
         run_job, shard: tuple[int, int] = (1, 1)) -> tuple[int, list[str], dict, list[str]]:
     """Set up, preflight, run shard (i, n)'s tasks, every n-th from the i-th,
@@ -265,9 +285,19 @@ def run(model: str, base_url: str, out_dir: Path, cache: Path, env: dict,
 
     if shared:
         threading.Thread(target=heartbeat, daemon=True).start()
+
+    def on_sigterm(signum, frame):
+        try:
+            remove_containers(jobs.resolve())
+        except OSError:
+            pass
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, on_sigterm)
     try:
         return run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shard)
     finally:
+        signal.signal(signal.SIGTERM, previous)
         done.set()
         if shared:
             shutil.rmtree(jobs, ignore_errors=True)
