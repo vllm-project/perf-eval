@@ -322,6 +322,9 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
         if not 1 <= i <= n:
             raise SetupError(f"no shard {i} of {n}")
         tasks = (subset or sorted(p.parent.name for p in tasks_dir.glob("*/task.toml")))[i - 1::n]
+        if not tasks:
+            # Pier given no -i runs every task.
+            raise SetupError(f"shard {i} of {n} gets none of DEEPSWE_TASKS' {len(subset)} tasks")
         port = urllib.parse.urlparse(base_url).port
         max_len = served_context(base_url, model)
         host = host_ip()
