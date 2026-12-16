@@ -399,6 +399,20 @@ def test_kvv_steps():
                                  g.BEAM_ANSWERS_DOWNLOAD.format(key="k-gen"), gen["commands"][-1]]
 
 
+
+def test_deepswe_steps_get_the_shared_docker_daemon():
+    data = {"name": "k", "gpu": "MI355X", "num_gpus": 8,
+            "kvv": {"steps": {"ocr": ["ocrbench_thinking_effort:max"], "deepswe": ["deepswe"]}}}
+    with build_env():
+        steps = g.make_steps("workloads/k.yaml", data, g.load_profiles())
+    envs = [{e["name"]: e["value"] for e in s["plugins"][0]["kubernetes"]["podSpecPatch"]["containers"][0]["env"]
+             if "value" in e} for s in steps]
+    assert "DOCKER_HOST" not in envs[0] and len(envs) == 1 + g.DEEPSWE_SHARDS
+    assert [s["env"]["DEEPSWE_SHARD"] for s in steps[1:]] == ["1of3", "2of3", "3of3"]
+    for env in envs[1:]:
+        assert env["DOCKER_HOST"] == g.load_profiles()["MI355X"]["docker_host"]
+        assert {"DEEPSWE_SHARED_DIR", "DEEPSWE_DOCKER_AUTH"} <= env.keys()
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

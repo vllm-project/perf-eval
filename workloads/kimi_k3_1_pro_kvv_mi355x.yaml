@@ -15,7 +15,9 @@ timeout_in_minutes: 1440
 # costs the whole step again.
 retry:
   automatic:
+    # A lost agent; a timeout exits -1 too, but with signal_reason cancel.
     - exit_status: -1
+      signal_reason: none
       limit: 2
 
 vllm:
@@ -37,11 +39,13 @@ vllm:
 
 kvv:
   ref: 2919593206c7370dfa71463f274795527bd7ca48
-  # run_eval.sh all's order, with BEAM last: its judge replaces the server.
+  # run_eval.sh all's order, then DeepSWE (on Pier, see lib/run_deepswe.py; run
+  # as three steps), with BEAM last: its judge replaces the server.
   steps:
     ocrbench: [ocrbench_thinking_effort:max]
     mmmu_pro: [MMMU_pro_thinking_effort:max]
     toolcall: [toolcall_thinking_effort:max]
+    deepswe: [deepswe]
     beam_generate: [beam_generate]
     beam_judge: [beam_judge]
   # Served as kimi-k2.6, the name run_eval.sh's beam_judge asks for. BEAM reads

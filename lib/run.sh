@@ -24,7 +24,8 @@ eval "$WORKLOAD_EXPORTS"
 export WORKLOAD_IMAGE WORKLOAD_VLLM_COMMIT WORKLOAD_SERVER_RUNTIME
 echo "image: $WORKLOAD_IMAGE  commit: ${WORKLOAD_VLLM_COMMIT:-unknown}"
 
-PORT="${PERF_EVAL_SERVER_PORT:-$(pick_server_port)}"
+# A workload that needs a fixed port (KVV's DeepSWE: 443) sets it.
+PORT="${PERF_EVAL_SERVER_PORT:-${WORKLOAD_SERVER_PORT:-$(pick_server_port)}}"
 CONTAINER="perf-eval-${WORKLOAD_NAME}-$$"
 RESULTS_DIR="results/${WORKLOAD_NAME}"
 BASE_URL="http://localhost:${PORT}"
@@ -182,6 +183,6 @@ if [[ -f "${RESULTS_DIR}/kvv-summary.md" ]] && command -v buildkite-agent >/dev/
   { echo "**${WORKLOAD_NAME}**: Kimi Vendor Verifier @ ${WORKLOAD_KVV_REF:0:12}"; echo
     cat "${RESULTS_DIR}/kvv-summary.md"; } |
     buildkite-agent annotate --style "$([[ ${#kvv_failed[@]} -eq 0 ]] && echo success || echo error)" \
-      --context "kvv-${WORKLOAD_NAME}${KVV_STEP:+-${KVV_STEP}}" || true
+      --context "kvv-${WORKLOAD_NAME}${KVV_STEP:+-${KVV_STEP}}${DEEPSWE_SHARD:+-${DEEPSWE_SHARD}}" || true
 fi
 [[ ${#kvv_failed[@]} -eq 0 ]] || { echo "kvv jobs failed: ${kvv_failed[*]}" >&2; exit 1; }

@@ -390,20 +390,59 @@ def make_step(path, data, profiles):
     return step
 
 
+DEEPSWE_JOB = "deepswe"
+# All of DeepSWE takes one node longer than a step may run (5 hours).
+DEEPSWE_SHARDS = 3
+
+
+def add_deepswe_docker(step, path, data, profiles):
+    """Point a DeepSWE step at the profile's shared Docker daemon, the volume it
+    shares with the job pod for Pier's bind mounts, and the pod's image pull
+    credentials for the task images' Docker Hub mirror."""
+    if step.get("skip"):
+        return
+    gpu = data["gpu"]
+    profile = profiles[gpu]
+    docker_host, shared_dir = profile.get("docker_host"), profile.get("docker_shared_dir")
+    if not (docker_host and shared_dir):
+        sys.exit(f"{path}: kvv job deepswe needs docker_host and docker_shared_dir on the {gpu} profile")
+    plugins = step.get("plugins") or []
+    patch = plugins[0]["kubernetes"].get("podSpecPatch") if plugins else None
+    job = next((c for c in (patch or {}).get("containers") or [] if c.get("name") == "container-0"), None)
+    if job is None:
+        sys.exit(f"{path}: kvv job deepswe needs the container-0 job container (a Kubernetes plugin step)")
+    job.setdefault("env", []).extend([
+        {"name": "DOCKER_HOST", "value": docker_host},
+        {"name": "DEEPSWE_SHARED_DIR", "value": shared_dir},
+        {"name": "DEEPSWE_DOCKER_AUTH", "value": "/docker-hub-auth/config.json"},
+    ])
+    job.setdefault("volumeMounts", []).append(
+        {"name": "docker-hub-auth", "mountPath": "/docker-hub-auth", "readOnly": True})
+    patch.setdefault("volumes", []).append({"name": "docker-hub-auth", "secret": {
+        "secretName": patch["imagePullSecrets"][0]["name"],
+        "items": [{"key": ".dockerconfigjson", "path": "config.json"}]}})
+
+
 def make_steps(path, data, profiles):
     """A workload's steps: one, or one per kvv step, which run.sh runs with
-    KVV_STEP set to its name, so that each fits a CI pod's deadline."""
+    KVV_STEP set to its name, so that each fits a CI pod's deadline. A deepswe
+    step runs as DEEPSWE_SHARDS steps, with DEEPSWE_SHARD set."""
     step = make_step(path, data, profiles)
     kvv = (data.get("kvv") or {}).get("steps") or {}
-    if len(kvv) < 2:
+    if len(kvv) < 2 and not any(DEEPSWE_JOB in jobs for jobs in kvv.values()):
         return [step]
     stem = os.path.basename(path).removesuffix(".yaml")
     gen = next((name for name, jobs in kvv.items() if "beam_generate" in jobs), None)
     steps = []
-    for name, jobs in kvv.items():
+    for name, jobs, shard in ((n, j, i) for n, j in kvv.items()
+                              for i in (range(1, DEEPSWE_SHARDS + 1) if DEEPSWE_JOB in j else [0])):
         s = copy.deepcopy(step)
         s.update(label=f"{s['label']}: {name}", key=f"{stem}-{name}")
         s["env"] = {**s.get("env", {}), "KVV_STEP": name}
+        if shard:
+            s.update(label=f"{s['label']} {shard}/{DEEPSWE_SHARDS}", key=f"{stem}-{name}-{shard}")
+            s["env"]["DEEPSWE_SHARD"] = f"{shard}of{DEEPSWE_SHARDS}"
+            add_deepswe_docker(s, path, data, profiles)
         if jobs == ["beam_judge"]:
             # Runs even if beam_generate's step failed. That step fails when
             # any request failed all retries, but run_eval.sh still exits 0
