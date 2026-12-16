@@ -15,8 +15,9 @@ and an egress proxy), so the job needs a Docker daemon with compose v2, and:
 - the daemon seeing the trial directory at the same path: Pier bind-mounts
   each trial's verifier directory into its containers. With a remote daemon
   ($DOCKER_HOST) the trials run in a directory under $DEEPSWE_SHARED_DIR, a
-  volume the daemon mounts at the same path; only what scoring reads is copied
-  to out_dir. Without $DEEPSWE_SHARED_DIR they run in out_dir/pier.
+  volume the daemon mounts at the same path; what scoring reads and each trial's
+  logs go to out_dir/pier/deepswe.tar.gz. Without $DEEPSWE_SHARED_DIR they run
+  in out_dir/pier.
 
 A preflight checks all three before any task starts. Job deepswe_<i>of<n> runs
 every n-th task from the i-th. DEEPSWE_TASKS=a,b runs a subset, reported incomplete.
@@ -32,6 +33,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import urllib.parse
 import urllib.request
@@ -145,15 +147,16 @@ def host_ip() -> str:
 
 
 def archive_results(job_dir: Path, dest: Path) -> None:
-    """Keep what scoring reads, and each trial's logs, when trials ran outside out_dir."""
-    for pattern in ("*/result.json", "*/trial.log", "*/exception.txt", "**/agent/kimi-summary.json",
-                    "**/agent/kimi.jsonl", "**/agent/kimi.stderr", "**/agent/kimi-logs/**/*", "**/verifier/*"):
-        for src in job_dir.glob(pattern):
-            if not src.is_file():
-                continue
-            target = dest / src.relative_to(job_dir)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target)
+    """Pack what scoring reads, and each trial's logs, into one tarball when
+    trials ran outside out_dir: as files they are over a thousand artifacts.
+    run.log is left out; test.sh copies it into test-stdout.txt."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(dest, "w:gz") as tar:
+        for pattern in ("*/result.json", "*/trial.log", "*/exception.txt", "**/agent/kimi-summary.json",
+                        "**/agent/kimi.jsonl", "**/agent/kimi.stderr", "**/agent/kimi-logs/**/*", "**/verifier/*"):
+            for src in job_dir.glob(pattern):
+                if src.is_file() and src.name != "run.log":
+                    tar.add(src, arcname=src.relative_to(job_dir))
 
 
 def served_context(base_url: str, model: str) -> int:
@@ -339,7 +342,7 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
     rc, lines = run_job(cmd, out_dir, {**env, "PYTHONPATH": str(ADAPTER_DIR)}, out_dir / "pier.log")
     result, problems = score(jobs / "deepswe", len(tasks))
     if jobs != out_dir / "pier":
-        archive_results(jobs / "deepswe", out_dir / "pier" / "deepswe")
+        archive_results(jobs / "deepswe", out_dir / "pier" / "deepswe.tar.gz")
     if subset:
         problems.insert(0, f"DEEPSWE_TASKS ran {len(subset)} of {DEEPSWE_TASKS} tasks")
     result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, kimi_code=KIMI_VERSION, n_concurrent=N_CONCURRENT,
@@ -348,6 +351,6 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
 
 
 if __name__ == "__main__":
-    # Re-score an earlier run: run_deepswe.py <out_dir>/pier/deepswe
+    # Re-score an earlier run: run_deepswe.py <directory deepswe.tar.gz was extracted to>
     res, probs = score(Path(sys.argv[1]), DEEPSWE_TASKS)
     print(json.dumps({**res, "problems": probs}, indent=2))
