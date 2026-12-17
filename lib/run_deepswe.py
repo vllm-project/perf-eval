@@ -355,7 +355,10 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
         f"{len(tasks)} tasks (shard {i} of {n}) at {N_CONCURRENT} concurrent, model at {api}")
     inc = [a for t in tasks for a in ("-i", t)] if subset or n > 1 else []
     cmd = [str(pier), "run", "-p", str(tasks_dir), *inc, *agent_args,
-           "--n-concurrent", str(N_CONCURRENT), "-o", str(jobs), "--job-name", "deepswe"]
+           "--n-concurrent", str(N_CONCURRENT), "-o", str(jobs), "--job-name", "deepswe",
+           # Pier's own failures, e.g. an agent image build's download dropping, before the agent
+           # has worked. Not NonZeroAgentExitCodeError: that trial ran, and is graded.
+           "--max-retries", "2", "--retry-include", "RuntimeError"]
     rc, lines = run_job(cmd, out_dir, {**env, "PYTHONPATH": str(ADAPTER_DIR)}, out_dir / "pier.log")
     result, problems = score(jobs / "deepswe", len(tasks))
     if jobs != out_dir / "pier":
