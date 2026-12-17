@@ -21,7 +21,7 @@ source "$DIR/run_aiperf.sh"
 source "$DIR/nsys.sh"
 WORKLOAD_EXPORTS="$(python3 "$DIR/parse_workload.py" "$WORKLOAD")"
 eval "$WORKLOAD_EXPORTS"
-export WORKLOAD_IMAGE WORKLOAD_VLLM_COMMIT WORKLOAD_SERVER_RUNTIME
+export WORKLOAD_IMAGE WORKLOAD_VLLM_COMMIT WORKLOAD_SERVER_RUNTIME WORKLOAD_DEEPSWE_AGENT
 echo "image: $WORKLOAD_IMAGE  commit: ${WORKLOAD_VLLM_COMMIT:-unknown}"
 
 # A workload that needs a fixed port (KVV's DeepSWE: 443) sets it.

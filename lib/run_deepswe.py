@@ -4,8 +4,11 @@ run_kvv.py calls this for the `deepswe` job. KVV runs DeepSWE
 (https://github.com/datacurve-ai/deep-swe, 113 coding-agent tasks) on the Pier
 platform with kimi-code as the agent, not through run_eval.sh, and publishes
 neither its Pier adapter nor its Pier settings; deepswe/kimi_code_agent.py is
-ours. Pier runs every task as a Docker compose project (task sandbox, verifier
-and an egress proxy), so the job needs a Docker daemon with compose v2, and:
+ours. WORKLOAD_DEEPSWE_AGENT=mini-swe-agent (kvv.deepswe_agent) runs Pier's
+mini-swe-agent instead, the model-agnostic harness of DeepSWE's leaderboard,
+over the server's chat completions. Pier runs every task as a Docker compose
+project (task sandbox, verifier and an egress proxy), so the job needs a Docker
+daemon with compose v2, and:
 
 - the model server on port 443: the agent reaches it through Pier's squid
   proxy, which allows CONNECT only to 443. parse_workload.py serves a workload
@@ -51,6 +54,7 @@ IMAGE_MIRROR = ("public.ecr.aws/d3j8x8q7/swe-bench-202605:", "rocm/vllm-dev:deep
 # Moonshot publishes no checksum; this is the binary the n12 trials ran.
 KIMI_VERSION = "0.29.1"
 KIMI_SHA256 = "17bbd64d3f652b4a2cefe708265829ef184df05af133330744667e809aded31a"
+MINI_SWE_AGENT_VERSION = "2.4.6"
 # Per job. KVV doesn't say; above about 20, Kimi-K3.1-Pro at effort max overflows
 # an MI355X node's KV cache. Tasks take up to 2 CPUs and 8 GB, as do verifiers.
 N_CONCURRENT = 16
@@ -153,7 +157,8 @@ def archive_results(job_dir: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(dest, "w:gz") as tar:
         for pattern in ("*/result.json", "*/trial.log", "*/exception.txt", "**/agent/kimi-summary.json",
-                        "**/agent/kimi.jsonl", "**/agent/kimi.stderr", "**/agent/kimi-logs/**/*", "**/verifier/*"):
+                        "**/agent/kimi.jsonl", "**/agent/kimi.stderr", "**/agent/kimi-logs/**/*",
+                        "**/agent/mini-swe-agent.*", "**/verifier/*"):
             for src in job_dir.glob(pattern):
                 if src.is_file() and src.name != "run.log":
                     tar.add(src, arcname=src.relative_to(job_dir))
@@ -334,13 +339,22 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
         return 1, [], {}, [f"setup: {e}"]
 
     api = f"http://{host}:{port}/v1"
-    log(f"pier {PIER_VERSION}, deep-swe {DEEPSWE_SHA[:12]}, kimi-code {KIMI_VERSION}, "
+    if os.environ.get("WORKLOAD_DEEPSWE_AGENT") == "mini-swe-agent":
+        agent = f"mini-swe-agent {MINI_SWE_AGENT_VERSION}"
+        # model_class: chat completions, not the Responses API Pier picks for openai/ models.
+        agent_args = ["--agent", "mini-swe-agent", "--model", f"openai/{model}",
+                      "--ak", f"version={MINI_SWE_AGENT_VERSION}", "--ak", "model_class=litellm",
+                      "--ae", f"OPENAI_API_BASE={api}", "--ae", f"OPENAI_BASE_URL={api}",
+                      "--ae", "OPENAI_API_KEY=EMPTY"]
+    else:
+        agent = f"kimi-code {KIMI_VERSION}"
+        agent_args = ["--agent-import-path", "kimi_code_agent:KimiCode",
+                      "--ak", f"base_url={api}", "--ak", f"model={model}", "--ak", f"max_context_size={max_len}",
+                      "--ak", f"kimi_version={KIMI_VERSION}", "--ak", f"kimi_sha256={KIMI_SHA256}"]
+    log(f"pier {PIER_VERSION}, deep-swe {DEEPSWE_SHA[:12]}, {agent}, "
         f"{len(tasks)} tasks (shard {i} of {n}) at {N_CONCURRENT} concurrent, model at {api}")
     inc = [a for t in tasks for a in ("-i", t)] if subset or n > 1 else []
-    cmd = [str(pier), "run", "-p", str(tasks_dir), *inc,
-           "--agent-import-path", "kimi_code_agent:KimiCode",
-           "--ak", f"base_url={api}", "--ak", f"model={model}", "--ak", f"max_context_size={max_len}",
-           "--ak", f"kimi_version={KIMI_VERSION}", "--ak", f"kimi_sha256={KIMI_SHA256}",
+    cmd = [str(pier), "run", "-p", str(tasks_dir), *inc, *agent_args,
            "--n-concurrent", str(N_CONCURRENT), "-o", str(jobs), "--job-name", "deepswe"]
     rc, lines = run_job(cmd, out_dir, {**env, "PYTHONPATH": str(ADAPTER_DIR)}, out_dir / "pier.log")
     result, problems = score(jobs / "deepswe", len(tasks))
@@ -348,7 +362,7 @@ def run_trials(model, base_url, out_dir, cache, env, run_job, jobs, subset, shar
         archive_results(jobs / "deepswe", out_dir / "pier" / "deepswe.tar.gz")
     if subset:
         problems.insert(0, f"DEEPSWE_TASKS ran {len(subset)} of {DEEPSWE_TASKS} tasks")
-    result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, kimi_code=KIMI_VERSION, n_concurrent=N_CONCURRENT,
+    result.update(pier=PIER_VERSION, deepswe=DEEPSWE_SHA, agent=agent, n_concurrent=N_CONCURRENT,
                   shard=f"{i}/{n}")
     return rc, lines, result, problems
 

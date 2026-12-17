@@ -1,6 +1,6 @@
-# DeepSWE on DeepSeek-V4.1-Flash, MI355X: a test of KVV's DeepSWE benchmark on a
-# model other than Kimi, with the same agent (kimi-code; see lib/run_deepswe.py).
-# Not comparable to DeepSeek's own DeepSWE results, which use their harness.
+# DeepSWE on DeepSeek-V4.1-Flash, MI355X, with mini-swe-agent, the model-agnostic
+# harness of DeepSWE's leaderboard (see lib/run_deepswe.py), at the model's
+# default reasoning effort.
 # DeepSWE is a kvv job for now; kvv.ref only fetches KVV. Opt-in: run with
 # WORKLOADS=deepseek_v4_1_flash_deepswe_mi355x, and DEEPSWE_TASKS=a,b for a subset.
 # Serving as in deepseek_v4_1_flash_mi355x.yaml, plus the card's sampling.
@@ -46,5 +46,6 @@ vllm:
 
 kvv:
   ref: 2919593206c7370dfa71463f274795527bd7ca48
+  deepswe_agent: mini-swe-agent
   steps:
     deepswe: [deepswe]

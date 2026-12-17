@@ -546,10 +546,12 @@ KVV_JOB = re.compile(
 )
 # The judge model name run_eval.sh's beam_judge asks for.
 KVV_JUDGE_NAME = "kimi-k2.6"
-KVV_FIELDS = {"ref", "steps", "judge"}
+KVV_FIELDS = {"ref", "steps", "judge", "deepswe_agent"}
 KVV_JUDGE_FIELDS = {"model", "serve_args", "env"}
 # Pier's proxy, DeepSWE's agent's only way out, allows CONNECT only to 443.
 DEEPSWE_SERVER_PORT = 443
+# KVV's kimi-code by default; mini-swe-agent is DeepSWE's model-agnostic leaderboard harness.
+DEEPSWE_AGENTS = ("kimi-code", "mini-swe-agent")
 
 
 def validate_kvv(kvv: dict, path: str) -> None:
@@ -570,6 +572,9 @@ def validate_kvv(kvv: dict, path: str) -> None:
             if not isinstance(job, str) or not KVV_JOB.fullmatch(job):
                 sys.exit(f"{path}: unknown kvv job {job!r}")
     jobs = [job for step in steps.values() for job in step]
+    agent = kvv.get("deepswe_agent")
+    if agent is not None and (agent not in DEEPSWE_AGENTS or "deepswe" not in jobs):
+        sys.exit(f"{path}: kvv.deepswe_agent must be one of {', '.join(DEEPSWE_AGENTS)}, with a deepswe job")
     judge = kvv.get("judge")
     if "beam_judge" not in jobs:
         if judge is not None:
@@ -707,6 +712,7 @@ def main(path: str) -> None:
     emit("KVV_REF", kvv.get("ref", ""))
     emit("KVV_JOBS", " ".join(kvv_jobs))
     emit("SERVER_PORT", DEEPSWE_SERVER_PORT if any(j.startswith("deepswe") for j in kvv_jobs) else "")
+    emit("DEEPSWE_AGENT", kvv.get("deepswe_agent", ""))
     emit("KVV_JUDGE_MODEL", judge.get("model", ""))
     emit("KVV_JUDGE_NAME", KVV_JUDGE_NAME if judge else "")
     emit("KVV_JUDGE_SERVE_ARGS", judge_serve_args)
