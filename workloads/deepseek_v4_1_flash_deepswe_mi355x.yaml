@@ -1,0 +1,50 @@
+# DeepSWE on DeepSeek-V4.1-Flash, MI355X: a test of KVV's DeepSWE benchmark on a
+# model other than Kimi, with the same agent (kimi-code; see lib/run_deepswe.py).
+# Not comparable to DeepSeek's own DeepSWE results, which use their harness.
+# DeepSWE is a kvv job for now; kvv.ref only fetches KVV. Opt-in: run with
+# WORKLOADS=deepseek_v4_1_flash_deepswe_mi355x, and DEEPSWE_TASKS=a,b for a subset.
+# Serving as in deepseek_v4_1_flash_mi355x.yaml, plus the card's sampling.
+name: deepseek_v4_1_flash_deepswe_mi355x
+gpu: MI355X
+num_gpus: 8
+nightly: false
+timeout_in_minutes: 300
+retry:
+  automatic:
+    # A lost agent; a timeout exits -1 too, but with signal_reason cancel.
+    - exit_status: -1
+      signal_reason: none
+      limit: 2
+
+vllm:
+  model: deepseek-ai/DeepSeek-V4.1-Flash
+  env:
+    VLLM_ENGINE_READY_TIMEOUT_S: 3600
+    VLLM_ROCM_USE_AITER: 1
+    VLLM_ROCM_USE_AITER_MOE: 1
+    AITER_TRITON_LOG_LEVEL: ERROR
+    VLLM_USE_BREAKABLE_CUDAGRAPH: 1
+    # Workaround: GTT-backed pinned host memory, so page migration can't stall
+    # all GPU queues for seconds. Remove once ROCm fixes migratable pinned memory.
+    HSA_USERPTR_FOR_PAGED_MEM: 0
+    HSA_SVM_FOR_PAGED_MEM: 0
+  serve_args: >-
+    --tokenizer-mode deepseek_v41
+    --tensor-parallel-size 4
+    --gpu-memory-utilization 0.9
+    --moe-backend aiter
+    --no-swa-bounded-replay
+    --engram-config {"cpu_offload":true}
+    --tool-call-parser deepseek_v41
+    --enable-auto-tool-choice
+    --reasoning-parser deepseek_v41
+    --mm-encoder-tp-mode data
+    --load-format safetensors
+    --safetensors-load-strategy prefetch
+    --kv-transfer-config {"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"cpu_bytes_to_use":549755813888,"blocks_per_chunk":4}}
+    --override-generation-config {"temperature":1.0,"top_p":0.95}
+
+kvv:
+  ref: 2919593206c7370dfa71463f274795527bd7ca48
+  steps:
+    deepswe: [deepswe]
