@@ -1,6 +1,7 @@
 # Amazon-FMR Ergo (MXFP4) on MI355X
 # Recipe default (pulled 2026-12-17): https://recipes.vllm.ai/Amazon-FMR/Ergo?hardware=mi355x
 # --max-model-len raised from the recipe's 65536 to fit ruler_chat's 256K prompts plus 32K output (config allows 1M positions).
+# --max-num-batched-tokens raised from the recipe's 8192 to 32768 (as in its mi355x_agentx preset); ruler_chat is prefill-bound.
 name: ergo_mi355x
 gpu: MI355X
 num_gpus: 8
@@ -15,7 +16,7 @@ vllm:
   serve_args: >-
     --max-model-len 327680
     --max-num-seqs 256
-    --max-num-batched-tokens 8192
+    --max-num-batched-tokens 32768
     --enable-prefix-caching
     --async-scheduling
     --moe-backend aiter
