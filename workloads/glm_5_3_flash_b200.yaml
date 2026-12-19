@@ -5,6 +5,8 @@ nightly: true
 
 vllm:
   model: zai-org/GLM-5.3-Flash
+  env:
+    VLLM_USE_RUST_FRONTEND: "1"
   serve_args: >-
     --tensor-parallel-size 4
     --enable-expert-parallel
