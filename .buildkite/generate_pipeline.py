@@ -344,7 +344,16 @@ def make_step(path, data, profiles):
     elif has_bfcl:
         # bfcl-eval pins numpy==1.26.4, and pyarrow 26 needs numpy>=2, so
         # lm_eval cannot be imported. datasets needs pyarrow>=24.
-        setup_commands = [setup_command("'lm-eval[api]' pyyaml bfcl-eval soundfile 'pyarrow>=24,<26'")]
+        packages = "'lm-eval[api]' pyyaml bfcl-eval==2026.3.23 soundfile 'pyarrow>=24,<26'"
+        if profile.get("server_runtime") == "native":
+            # BFCL's faiss-cpu has no Python 3.14 wheel. Keep the evaluation
+            # client separate from the image's vllm executable.
+            setup_commands = [
+                "uv venv --python 3.12 --seed .venv"
+                f" && .venv/bin/python -m pip install {packages}"
+            ]
+        else:
+            setup_commands = [setup_command(packages)]
     else:
         setup_commands = FULL_SETUP_COMMANDS
     step = {

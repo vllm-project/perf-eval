@@ -15,6 +15,7 @@ import contextlib
 import importlib.util
 import os
 import sys
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location(
@@ -377,6 +378,23 @@ def test_step_retry_can_be_disabled():
         g.load_profiles(),
     )
     assert step["retry"] is None
+
+
+def test_bfcl_client_environment():
+    def setup(gpu, **extra):
+        data = {"gpu": gpu, "bfcl": {"test_categories": ["simple_python"]}, **extra}
+        return g.make_step("test.yaml", data, g.load_profiles())["commands"][0]
+
+    with patch.dict(os.environ, BENCH_ONLY="0"), build_env():
+        native = setup("B200")
+        assert "uv venv --python 3.12" in native
+        assert ".venv/bin/python -m pip install" in native
+        docker = setup("H200")
+        assert "python3 -m venv" in docker
+        for command in (native, docker):
+            assert "bfcl-eval==2026.3.23" in command
+            assert "'pyarrow>=24,<26'" in command
+        assert setup("B200", bench_only=True) == g.BENCH_ONLY_SETUP_COMMANDS[0]
 
 
 def test_kvv_steps():
