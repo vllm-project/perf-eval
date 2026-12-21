@@ -519,7 +519,9 @@ def main():
             w["path"] not in allowed for w in selected
         ):
             sys.exit("Select a diagnostic workload with BENCH_ONLY=1")
-        for step, w in zip(steps, selected, strict=True):
+        if len(steps) != len(selected):
+            sys.exit("Expected one diagnostic step per workload")
+        for step, w in zip(steps, selected):
             step["env"]["RELEASE_DIAGNOSTIC"] = "1"
             step["retry"] = None
             if w["data"]["gpu"] == "H200":
