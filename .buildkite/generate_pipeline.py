@@ -387,14 +387,6 @@ def make_step(path, data, profiles):
         step_env["BENCH_ONLY"] = "1"
     if step_env:
         step["env"] = step_env
-    if os.environ.get("RELEASE_DIAGNOSTIC") == "1":
-        if not bench_only or gpu not in ("H200", "MI355X"):
-            sys.exit("Diagnostic runs require BENCH_ONLY and H200 or MI355X")
-        step["env"]["RELEASE_DIAGNOSTIC"] = "1"
-        step["retry"] = None
-        if gpu == "H200":
-            step["env"]["RELEASE_COMPARE"] = "1"
-            step["timeout_in_minutes"] = 240
     return step
 
 
@@ -517,6 +509,22 @@ def main():
             " has `nightly: true`"
         )
     steps = [s for w in selected for s in make_steps(w["path"], w["data"], profiles)]
+    if os.environ.get("RELEASE_DIAGNOSTIC") == "1":
+        allowed = {
+            "workloads/minimax_m3_h200.yaml",
+            "workloads/nemotron_3_super_5_h200.yaml",
+            "workloads/minimax_m3_1_flash_mi355x.yaml",
+        }
+        if not is_truthy(os.environ.get("BENCH_ONLY")) or any(
+            w["path"] not in allowed for w in selected
+        ):
+            sys.exit("Select a diagnostic workload with BENCH_ONLY=1")
+        for step, w in zip(steps, selected, strict=True):
+            step["env"]["RELEASE_DIAGNOSTIC"] = "1"
+            step["retry"] = None
+            if w["data"]["gpu"] == "H200":
+                step["env"]["RELEASE_COMPARE"] = "1"
+                step["timeout_in_minutes"] = 240
     report_images(selected, profiles)
     print(yaml.dump({"steps": steps}, default_flow_style=False, sort_keys=False))
 
