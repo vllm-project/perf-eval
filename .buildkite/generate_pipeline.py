@@ -387,6 +387,14 @@ def make_step(path, data, profiles):
         step_env["BENCH_ONLY"] = "1"
     if step_env:
         step["env"] = step_env
+    if os.environ.get("RELEASE_DIAGNOSTIC") == "1":
+        if not bench_only or gpu not in ("H200", "MI355X"):
+            sys.exit("Diagnostic runs require BENCH_ONLY and H200 or MI355X")
+        step["env"]["RELEASE_DIAGNOSTIC"] = "1"
+        step["retry"] = None
+        if gpu == "H200":
+            step["env"]["RELEASE_COMPARE"] = "1"
+            step["timeout_in_minutes"] = 240
     return step
 
 

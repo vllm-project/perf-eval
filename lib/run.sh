@@ -8,6 +8,10 @@ set -euo pipefail
 WORKLOAD="${1:?usage: $0 <workload.yaml>}"
 [[ -f "$WORKLOAD" ]] || { echo "not found: $WORKLOAD" >&2; exit 2; }
 
+if [[ ${RELEASE_COMPARE:-} == 1 && -z ${POINT:-} ]]; then
+  exec bash lib/compare_release.sh "$WORKLOAD"
+fi
+
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "$DIR/server.sh"
@@ -27,7 +31,10 @@ echo "image: $WORKLOAD_IMAGE  commit: ${WORKLOAD_VLLM_COMMIT:-unknown}"
 # A workload that needs a fixed port (KVV's DeepSWE: 443) sets it.
 PORT="${PERF_EVAL_SERVER_PORT:-${WORKLOAD_SERVER_PORT:-$(pick_server_port)}}"
 CONTAINER="perf-eval-${WORKLOAD_NAME}-$$"
-RESULTS_DIR="results/${WORKLOAD_NAME}"
+RESULTS_DIR="results/${POINT:+$POINT/}${WORKLOAD_NAME}"
+if [[ ${POINT:-} == text-only ]]; then
+  WORKLOAD_SERVE_ARGS+=" --language-model-only"
+fi
 BASE_URL="http://localhost:${PORT}"
 BENCH_TRUST_REMOTE_CODE=false
 if [[ "$WORKLOAD_SERVE_ARGS" =~ (^|[[:space:]])--trust-remote-code([[:space:]]|$) ]] ||
@@ -69,6 +76,8 @@ while IFS=$'\t' read -r bname backend dataset isl osl nprompts conc repetitions 
                  "$extra_args" \
                  "$BENCH_TRUST_REMOTE_CODE" "$RESULTS_DIR"
 
+  # Never publish experimental results against a release image.
+  [[ ${RELEASE_DIAGNOSTIC:-} == 1 ]] && continue
   python3 "$DIR/ingest_perf.py" \
     --raw-result "${RESULTS_DIR}/bench-${bname}.json" \
     --device "$WORKLOAD_BENCH_DEVICE" \

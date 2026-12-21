@@ -242,3 +242,11 @@ Locally, you can smoke-test recipe changes without a GPU — see `CLAUDE.md` for
 ## Agents
 
 `CLAUDE.md` has conventions for AI agents working in this repo: smoke-testing changes, launching Buildkite builds for a chosen branch/commit, and the AI-assistance disclosure rule for PRs and commits.
+
+### Release diagnostic branch
+
+Use `RELEASE_DIAGNOSTIC=1 BENCH_ONLY=1 NSYS_PROFILE=0` and explicit workloads.
+On H200, `lib/compare_release.sh` runs the MiniMax M3 and Nemotron comparisons
+on one host per model. Each point writes separate artifacts. On MI355X, select
+the MiniMax M3.1 Flash workload with a separate pinned image per build.
+These runs do not submit diagnostic results to the performance dashboard.
