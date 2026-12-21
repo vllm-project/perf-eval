@@ -2,11 +2,14 @@ name: glm_5_3_flash-b200
 gpu: B200
 num_gpus: 4
 nightly: true
+timeout_in_minutes: 180
 
 vllm:
   model: zai-org/GLM-5.3-Flash
+  startup_timeout_s: 5400
   env:
     VLLM_USE_RUST_FRONTEND: "1"
+    VLLM_ENGINE_READY_TIMEOUT_S: "3600"
   serve_args: >-
     --tensor-parallel-size 4
     --enable-expert-parallel
