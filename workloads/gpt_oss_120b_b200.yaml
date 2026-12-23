@@ -4,8 +4,10 @@ name: gpt_oss_120b-b200
 gpu: B200
 num_gpus: 1
 nightly: true
+timeout_in_minutes: 180
 
 vllm:
+  startup_timeout_s: 5400
   model: openai/gpt-oss-120b
   env:
     VLLM_USE_FLASHINFER_MOE_MXFP4_MXFP8: 1
