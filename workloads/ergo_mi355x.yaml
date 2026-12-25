@@ -1,0 +1,78 @@
+# Amazon-FMR Ergo (MXFP4) on MI355X
+# Recipe default (pulled 2026-12-17): https://recipes.vllm.ai/Amazon-FMR/Ergo?hardware=mi355x
+# --max-model-len raised from the recipe's 65536 to fit ruler_chat's 256K prompts plus 32K output (config allows 1M positions).
+# --max-num-batched-tokens raised from the recipe's 8192 to 32768 (as in its mi355x_agentx preset); ruler_chat is prefill-bound.
+name: ergo_mi355x
+gpu: MI355X
+num_gpus: 8
+nightly: true
+timeout_in_minutes: 300
+
+vllm:
+  model: Amazon-FMR/Ergo
+  env:
+    VLLM_ROCM_USE_AITER: 1
+    VLLM_ENGINE_READY_TIMEOUT_S: 3600
+  serve_args: >-
+    --max-model-len 327680
+    --max-num-seqs 256
+    --max-num-batched-tokens 32768
+    --enable-prefix-caching
+    --async-scheduling
+    --moe-backend aiter
+    --attention-backend ROCM_AITER_FA
+    --kv-cache-dtype fp8
+    --kv-cache-dtype-skip-layers sliding_window
+    --enable-expert-parallel
+    --tensor-parallel-size 8
+    --enable-auto-tool-choice
+    --tool-call-parser ergo
+    --reasoning-parser ergo
+
+lm_eval:
+  model_args:
+    tokenized_requests: false
+    tokenizer_backend: null
+    timeout: 6000
+    num_concurrent: 64
+  tasks:
+    - name: gsm8k
+      num_fewshot: 5
+      model_args:
+        max_length: 32768
+        max_gen_toks: 8192
+    # Model card sampling: temperature 1.0 (task default), top_p 0.99, max_tokens up to 128K. Reasoning effort is fixed.
+    - name: gpqa_diamond
+      chat: true
+      gen_kwargs: {top_p: 0.99, max_gen_toks: 131072}
+    - name: aime26
+      chat: true
+      gen_kwargs: {max_gen_toks: 131072}
+    - name: ruler_chat
+      chat: true
+
+vllm_bench:
+  metadata:
+    # The default Ergo checkpoint is MXFP4; the repo name has no precision marker.
+    precision: mxfp4
+  configs:
+    - name: 8k-in-1k-out
+      backend: openai
+      dataset: random
+      input_len: 8192
+      output_len: 1024
+      num_prompts: 512
+      max_concurrency: 128
+      repetitions: 3
+      speed_bench_dataset_subset: throughput_8k
+      speed_bench_category: low_entropy
+    - name: 1k-in-1k-out
+      backend: openai
+      dataset: random
+      input_len: 1024
+      output_len: 1024
+      num_prompts: [10, 256, 512]
+      max_concurrency: [1, 64, 128]
+      repetitions: 3
+      speed_bench_dataset_subset: throughput_8k
+      speed_bench_category: low_entropy
