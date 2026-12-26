@@ -165,7 +165,7 @@ def main() -> int:
         try:
             n = ingest_samples(f, md, args.endpoint)
             print(f"    posted {f.relative_to(root)} ({n} samples)")
-        except OSError as e:
+        except (urllib.error.URLError, RuntimeError, OSError) as e:
             print(f"    failed {f.relative_to(root)}: {e}", file=sys.stderr)
 
     return 0
